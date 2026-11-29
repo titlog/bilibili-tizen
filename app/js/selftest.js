@@ -2956,7 +2956,12 @@ var SelfTest = (function () {
             var episodes = document.querySelectorAll("#results .pgc-episode");
             if (!episodes.length) { return WAIT; }
             for (var i = 0; i < episodes.length; i++) {
-                if (!/会员/.test(episodes[i].textContent)) { Nav.focus(episodes[i]); key(KEY.ENTER); return null; }
+                if (!/会员/.test(episodes[i].textContent)) {
+                    /* On the web manifest, so the 403 below has a token to swap
+                     * (the steps before may have left a refusal in the window). */
+                    window.__stForgetRefusal();
+                    Nav.focus(episodes[i]); key(KEY.ENTER); return null;
+                }
             }
             return "没有找到免费集";
         }, 30000, "30 秒内没有番剧置顶选集"],
@@ -3005,9 +3010,11 @@ var SelfTest = (function () {
             return got === want ? null : "按" + (dir > 0 ? "右" : "左") + "键没有换到相邻那组的第 " + (want + 1) + " 集";
         }],
         /* 11-21 and 11-25, two sets: one 403 on an episode handed it to the
-         * strong token — which an episode does not have — and it went out in
-         * two seconds, every lower tier untried. Now it walks hosts, files
-         * and tiers; one refused segment must not end it. */
+         * strong token — which an episode did not have — and it went out in
+         * two seconds, every lower tier untried. Then it walked hosts, files
+         * and tiers; 11-25…28 three sets were refused on all of them. Now
+         * (11-29) it trades up to the 番剧 app endpoint's token; one refused
+         * segment must not end it either way. */
         ["番剧播放中造一次 403", 300, function () {
             if (visible("options")) { key(KEY.RETURN); }
             var st = window.__stStrongState();
@@ -3024,6 +3031,12 @@ var SelfTest = (function () {
             return Player.test.swapInfo().fakeLeft ? "改坏签名的请求一直没发出去（缓冲早就满了？）"
                  : "40 秒了没接着放（位置 " + Math.round(swPos() / 1000) + "s，造 403 时 " + Math.round((sw.pgcAt || 0) / 1000) + "s）";
         }],
+        ["番剧被拒之后换上了番剧 app 端点的强令牌", 500, function () {
+            var st = window.__stStrongState();
+            if (!(Auth.isLoggedIn() && Auth.accessKey())) { post("没有 access_key：番剧照旧走换主机、换档，不换强令牌"); return null; }
+            if (!st || !st.epId) { return "这时放的不是番剧"; }
+            return st.strong ? null : WAIT;
+        }, 15000, "被拒之后 15 秒还在 web 清单上，没换上强令牌"],
         ["退出番剧面板和播放", 500, function () {
             if (visible("options")) { key(KEY.RETURN); }
             if (!visible("shell")) { key(KEY.RETURN); }

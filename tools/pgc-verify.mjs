@@ -86,6 +86,49 @@ assert.equal(marked, true);
 API.playurlDash("BV1", 1, 80, (dash) => { marked = dash.noStrong; }, () => {});
 assert.match(requested, /\/x\/player\/playurl\?bvid=BV1&cid=1/);
 assert.notEqual(marked, true);
+/* With an access_key to sign with, an episode's manifest is not marked: its
+ * 403s go to the 番剧 app endpoint (11-29). */
+const signed = (p) => Object.keys(p).sort().map((k) => k + "=" + encodeURIComponent(p[k])).join("&") + "&sign=fixture";
+ctx.Auth = { isLoggedIn: () => true, accessKey: () => "fixture-key", signTv: (p) => signed(Object.assign(p, { appkey: "tv" })),
+  cookieHeader: () => "", jarIsOurs: () => false };
+response({ is_preview: 0, accept_quality: [80], dash: { video: [], audio: [] } }, true);
+API.playurlDash("BV1", 1, 127, (dash) => { marked = dash.noStrong; }, assert.fail, 1);
+assert.notEqual(marked, true, "an episode with an access_key must be able to trade up");
+
+/* The 番剧 app endpoint: answers at the top level (its `result` is the string
+ * "suee"), snake_case only, segment_base and codecs included. Measured 11-29. */
+const appRep = (id, path, sb) => ({ id, codecid: 7, codecs: "avc1.64001F", bandwidth: id * 1000, width: 852, height: 480,
+  frame_rate: "24.000", mime_type: "video/mp4", base_url: "https://upos-hz-mirrorakam.akamaized.net" + path + "?platform=android&deadline=1795900000",
+  backup_url: ["https://upos-sz-mirrorcos.bilivideo.com" + path + "?platform=android"], segment_base: sb });
+body = JSON.stringify({ code: 0, message: "Success", result: "suee", is_preview: 0, timelength: 304469, accept_quality: [80, 64, 32],
+  dash: { duration: 305, video: [appRep(32, "/v/32.m4s", { initialization: "0-927", index_range: "928-1691" }),
+                                appRep(16, "/v/16.m4s", {})],
+          audio: [Object.assign(appRep(30280, "/a/1.m4s", { initialization: "0-825", index_range: "826-1589" }), { mime_type: "audio/mp4", codecs: "mp4a.40.2" })] } });
+let strong = null;
+API.playurlPgcStrong(2, 1, 80, (d) => { strong = d; }, assert.fail);
+assert.match(requested, /^https:\/\/api\.bilibili\.com\/pgc\/player\/api\/playurl\?/);
+assert.match(requested, /[?&]ep_id=2&/); assert.match(requested, /[?&]platform=android&/);
+/* The key inside the signed params, once — withSession() would append a second, unsigned one. */
+assert.equal((requested.match(/access_key=/g) || []).length, 1);
+assert.ok(strong, "the strong manifest came back");
+assert.equal(strong.strong, true); assert.equal(strong.noStrong, true);
+assert.deepEqual(plain(strong.video[0].segments), { init: "0-927", index: "928-1691" });
+assert.equal(strong.video.length, 1, "a tier without an index is left out");
+assert.equal(strong.video[0].mimeType, "video/mp4"); assert.equal(strong.video[0].frameRate, "24.000");
+assert.equal(strong.video[0].urls.length, 2); assert.equal(strong.audio[0].codecs, "mp4a.40.2");
+assert.equal(strong.deadline, 1795900000); assert.equal(strong.duration, 305);
+assert.deepEqual(plain(strong.acceptQuality), [80, 64, 32]);
+/* A 试看 is refused here as on the web endpoint. */
+body = JSON.stringify({ code: 0, result: "suee", is_preview: 1, dash: { video: [], audio: [] } });
+API.playurlPgcStrong(2, 1, 80, assert.fail, (why) => assert.equal(why, "会员专享"));
+/* Region-locked: the code and its message, as getJson says it. */
+body = JSON.stringify({ code: -10403, message: "抱歉您所在地区不可观看！" });
+API.playurlPgcStrong(2, 1, 80, assert.fail, (why) => assert.match(why, /^code -10403 /));
+delete ctx.Auth;
+/* No account: nothing to sign with, refused before any request. */
+requested = "";
+API.playurlPgcStrong(2, 1, 80, assert.fail, (why) => assert.match(why, /access_key/));
+assert.equal(requested, "");
 /* …and the player declines both strong-token routes for a marked manifest. */
 const playerSource = fs.readFileSync(new URL("../app/js/player.js", import.meta.url), "utf8");
 const offer = /function offerStrongToken\(known403\) \{([\s\S]*?)\n    \}/.exec(playerSource);

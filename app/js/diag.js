@@ -386,6 +386,9 @@ var Diag = (function () {
             }
         },
         upload: function (done) { send("在设置里手动上传", true, done); },
+        /* Onto disk now: for a line written as the page hides, after the
+         * hide's own write (app.js, a launch hidden before its check). */
+        flush: persist,
         enabled: enabled,
         setEnabled: function (on) {
             try { Settings.set("diag", !!on); } catch (e) {}

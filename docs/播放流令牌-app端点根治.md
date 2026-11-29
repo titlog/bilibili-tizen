@@ -89,6 +89,15 @@ durl(720p) → web 端点压中低档(480p) → 有声退出**。
 - app 端点在 web 403 风暴**之后**触发时，sidx 读受限流影响；已用小 Range（12KB，
   不触发 CDN 大 range 截断）+ 每流一次重试 + 降并发到 2 缓解，但风暴后仍可能掉档。
 
+## 番剧也有自己的 app 端点（2026-11-29）
+
+番剧（PGC）一直没有强令牌可换：`app.bilibili.com/x/playurl` 对番剧的一集答 `-404`，PGC 的 app 端点没人验证过。11-25…11-28 三台
+web 令牌整天被拒的电视（CN、CN、HK）因此一集番剧都放不了，同一台上的普通稿件靠强令牌照常。**`api.bilibili.com/pgc/player/api/playurl`
+用同一把 TV appkey 签名就能问**，地址里是 `platform=android`；回答的形状和 web 番剧 playurl 一样（在顶层），而且**自带 SegmentBase 和
+codecs**，上面「根治」里那段自读文件头番剧用不着；文件和 web 那份是同一批（路径、索引一字不差）。access_key 要放进签名参数里 ——
+和普通稿件那边一样，不带就是匿名、弱的。`api.js` 的 `playurlPgcStrong`，经过和测量在 `docs/播放与CDN.md`「番剧换强令牌」。
+还没在真被拒的电视上验证过（参考机的 web 令牌放行），结论是从普通稿件这边推过去的。
+
 ## 后续：这条路的入口漏了五天（2026-08-16 发现、修复、设备验证）
 
 上面的根治是对的，但**够到它的那道门写错了**：守卫要求 `playing.detail.aid`，而

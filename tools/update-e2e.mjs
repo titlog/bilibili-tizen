@@ -57,7 +57,12 @@ await sleep(800);
 const key = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const pubB64 = key.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const bootSrc = fs.readFileSync(path.join(ROOT, "app/js/boot.js"), "utf8");
-const testBoot = bootSrc.replace(/var PUBKEY = "[^"]*";/, `var PUBKEY = "${pubB64}";`);
+/* E2E_BOOT=<file>: the page boots with that boot.js instead — an older
+ * package's (`git show v1.4.14:app/js/boot.js`), which marks an update bad
+ * the first time a launch ends without Boot.ok(). Bundles are still built
+ * from this tree. Only the steps that are about app.js mean anything then. */
+const pageBoot = process.env.E2E_BOOT ? fs.readFileSync(process.env.E2E_BOOT, "utf8") : bootSrc;
+const testBoot = pageBoot.replace(/var PUBKEY = "[^"]*";/, `var PUBKEY = "${pubB64}";`);
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 
 /* Publish `version`: the working tree's bundle, `tweak` applied to it, signed. */
@@ -86,6 +91,23 @@ page.on("pageerror", (e) => errors.push(e.message));
 await page.route("**/js/boot.js", (r) => r.fulfill({ contentType: "application/javascript", body: testBoot }));
 await page.route("**/js/config.js", (r) => r.fulfill({ contentType: "application/javascript", body:
   read("app/js/config.js").replace(/var REPORT_TO = "[^"]*";/, `var REPORT_TO = "${HOST}report";`).replace(/var SELFTEST = true;/, "var SELFTEST = false;") }));
+/* A launch the platform puts in the background 0.3 s after load — before
+ * app.js's two-second check — and then ends: what five sets on a pre-1.5.1
+ * package lost an update to between 11-12 and 11-29 (the lines that launch
+ * wrote were on disk, so something hid it; nothing after them ran). Armed per
+ * load by a flag, since init scripts cannot be taken back. */
+await page.addInitScript(() => {
+  window.addEventListener("load", () => {
+    if (localStorage.getItem("e2e.hideSoon") !== "1") { return; }
+    localStorage.removeItem("e2e.hideSoon");
+    setTimeout(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.__e2eBootingAfterHide = localStorage.getItem("bili.update.booting");
+    }, 300);
+  });
+});
 for (const p of ["**/__api/**", "**/__passport/**", "**/__search/**"]) {
   await page.route(p, (r) => r.fulfill({ status: 200, contentType: "application/json", body: '{"code":-1,"message":"e2e: bilibili blocked"}' }));
 }
@@ -124,6 +146,22 @@ await page.evaluate(() => Boot.ok());
 ok((await state()).booting === null, "Boot.ok() 之后清掉");
 r = await check();
 ok(/版本不更高/.test(r), "再查一次（还是 9.0.0）：" + r);
+
+console.log("发布 9.0.5，第一次启动 0.3 秒就被藏到后台、接着就没了");
+publish("9.0.5", marker("9.0.5"));
+r = await check();
+ok(/^已下载 9\.0\.5/.test(r), "检查：" + r);
+await page.evaluate(() => localStorage.setItem("e2e.hideSoon", "1"));
+await page.reload({ waitUntil: "load" });
+await sleep(600);
+const hid = await page.evaluate(() => ({ running: Boot.info().running, booting: window.__e2eBootingAfterHide }));
+ok(hid.running === "9.0.5" && hid.booting === null,
+   "藏到后台那一刻（两秒的检查还没到）就下了结论、清掉了 booting（跑的 " + hid.running + "，booting=" + hid.booting + "）");
+await load();
+s = await state();
+ok(s.info.running === "9.0.5" && !/没走到首页/.test(s.info.note || ""),
+   "再打开还是 9.0.5，不当没走到首页（" + (s.info.note || "没有说明") + "）");
+await page.evaluate(() => Boot.ok());
 
 console.log("发布一个启动就抛错的 9.1.0");
 publish("9.1.0", (b) => { b.files["js/app.js"] = 'throw new Error("e2e: broken build");\n' + b.files["js/app.js"]; });

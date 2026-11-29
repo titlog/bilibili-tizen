@@ -367,6 +367,25 @@ Referer」来重新论证这件事，试过了。
 现在番剧的清单标 `noStrong`，两处都直接不交，403 走强令牌清单那条：换主机、剔文件、换族、压档。`pgc-verify` 卡着标记和两处判断；
 `--selftest` 在番剧那段改坏一个分段签名造一次 403，要求不退出、接着放 8 秒。
 
+**番剧换强令牌（2026-11-29）。** 上一条只解决了「一个 403 就退出」。11-25…11-28 三台电视（CN Tizen 3.0、CN Tizen 5.0、HK Tizen 6.5，
+1.6.1，都有 access_key）开番剧，web 令牌在阶梯走得到的每台主机、每份文件、每个族、每一档都是 403，七秒退出；同一台电视上的普通稿件
+web 令牌也被拒、换 app 端点强令牌就放了 —— 是「这台电视的 web 令牌被拒」，番剧只是没有门可走。普通稿件的 app 端点
+（`app.bilibili.com/x/playurl`）对番剧答 `-404 啥都木有`（日志里有）。**`api.bilibili.com/pgc/player/api/playurl` 用 TV appkey 签名就是番剧的那扇门**：
+开发机匿名问了两集免费的（ep 742450、32374），code 0，回答就是 web 番剧 playurl `result` 那一层的形状、直接在顶层（它自己的 `result`
+是字符串 `"suee"`），只有下划线写法（`base_url`、`segment_base`、`mime_type`、`frame_rate`），**自带 `segment_base` 和 codecs**（不像普通稿件的
+app 端点要自读文件头），地址里 `platform=android`（web 的是 `pc`），两条轨 CDN 都回 206；**和 web 那份是同一批文件**（9 条路径一一对上、
+`segment_base` 一字不差），所以播放中换令牌能按路径对上。地区限制的集两边都答 -10403。
+- `api.js` 的 `playurlPgcStrong`：access_key 放进签名参数，按 `anon` 问（这个端点在 api.bilibili.com 上，`withSession()` 会在签名后面再拼一个
+  access_key），`whole` 拿顶层；拒 `is_preview=1`；没给索引的流剔掉；清单标 `strong` + `noStrong`（再被拒走换主机、剔文件、换族、压档）。
+  `shapeDash()` 是 web 和它共用的那段归一化。
+- 番剧的 web 清单**有 access_key 时不再标 `noStrong`**：播放器照普通稿件把 403 交出来（开播时 `offerStrongToken`、播放中 `canSwapToken`）；
+  app.js 的 `mintStrong(…, epId)` 对番剧问这个端点，不要 aid。开播「近来被拒」（15 分钟内别的视频 web 令牌被拒过）、播放中换令牌、
+  出错重建、过期重取四处都放开了番剧。**教训（按 cid 记、带 aid）番剧不写不读。** 没有 access_key 的照旧标 `noStrong`、走上一条的阶梯。
+- 测过的：`pgc-verify`（请求的地址、只有一个 access_key、顶层形状、试看、-10403、没账号不发）；`--selftest` 的番剧那段开播前清掉「近来被拒」、
+  先走 web 清单，造一次 403 之后要接着放、并且换上了强令牌。**没在一台 web 令牌真被拒的电视上测过** —— 参考机的 web 令牌是放行的，
+  「`platform=android` 的令牌在那几台电视上被接受」是从普通稿件那边（同一批电视、同一个 CDN）推过来的，下一份番剧的日志读
+  `到画面(强令牌·…)` 和 `番剧 app 端点=…ms` 那两行。
+
 **没登录时认不出充电专属。** 一台没登录的 Tizen 6.0：`no dash (no dash streams)`、`progressive gave qn=112`、渐进式 403、`dash 兜底：playurl 失败（no dash streams）`，
 屏幕「播放失败：no dash streams」、算出事。开发机问那个稿件：`is_upower_exclusive: true`，web playurl 不给 DASH、给一份全长的 durl（CDN 拒）。
 登录的电视会去问 app 端点、拿到 87007 认出来（同一天另一台就是这样，说对了话）；没登录的不问 app 端点，而开播的卡片带着 cid、view 要到第一帧之后才问，

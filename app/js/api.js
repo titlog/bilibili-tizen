@@ -89,8 +89,11 @@ var API = (function () {
     }
 
     /* `anon`: no account on this one — public lists, where a token would only
-     * be one more thing for the endpoint to object to. */
-    function getJson(url, onOk, onFail, anon) {
+     * be one more thing for the endpoint to object to (and signed urls that
+     * carry their own access_key: one appended after the sign breaks it).
+     * `whole`: the answer itself, for endpoints that answer at the top level —
+     * the 番剧 app playurl's `result` is the string "suee", not the payload. */
+    function getJson(url, onOk, onFail, anon, whole) {
         var xhr = new XMLHttpRequest();
         var settled = false;
         /* A dropped request reaches readyState 4 with status 0 AND fires
@@ -119,7 +122,7 @@ var API = (function () {
                 return;
             }
             /* Most endpoints answer under data; search suggestions use result. */
-            ok(j.data !== undefined ? j.data : j.result);
+            ok(whole ? j : j.data !== undefined ? j.data : j.result);
         };
         xhr.ontimeout = function () { fail("timeout"); };
         xhr.onerror = function () { fail("network error"); };
@@ -623,6 +626,63 @@ var API = (function () {
         var index = sb.indexRange || sb.index_range || "";
         if (!/^\d+-\d+$/.test(init) || !/^\d+-\d+$/.test(index)) { return null; }
         return { init: init, index: index };
+    }
+
+    /* A playurl answer's DASH half, made into the manifest the player takes:
+     * every host a file lists, where its init and index sit, the tier list,
+     * when the urls expire. The web endpoints and the 番剧 app endpoint answer
+     * the same shape; the app one only in snake_case (base_url, mime_type,
+     * frame_rate), which every reader below takes either way. */
+    function shapeDash(d) {
+        /* No audio at all is a silent upload, not a broken answer:
+         * 11-20, a ten-second upload, four video tracks
+         * and `audio: null` from the web and app endpoints alike (and
+         * from here, asked again) — 「拼不出播放清单」 and out. mpd.js
+         * builds it video-only. Audio that is listed and unusable is
+         * still a manifest that cannot be built. */
+        d.dash.silent = !(d.dash.audio && d.dash.audio.length);
+
+        /* Signed in, bilibili often hands out a PCDN node as the primary
+         * host, and those answer 403 to a plain range request. Every
+         * representation ships alternatives, so carry them all and let
+         * the player work down the list. Deprioritise the mcdn hosts
+         * rather than dropping them: sometimes they are all there is. */
+        function candidates(rep) {
+            /* MSE fetches over XHR, so no http:// twins — they would be
+             * the same hosts listed twice. */
+            return mirrors(rep.baseUrl || rep.base_url,
+                           rep.backupUrl || rep.backup_url, false);
+        }
+        var kinds = ["video", "audio"];
+        for (var k = 0; k < kinds.length; k++) {
+            var list = d.dash[kinds[k]] || [];
+            for (var i = 0; i < list.length; i++) {
+                list[i].urls = candidates(list[i]);
+                list[i].baseUrl = list[i].urls[0];
+                list[i].segments = segmentBaseOf(list[i]);
+                list[i].mimeType = list[i].mimeType || list[i].mime_type;
+                list[i].frameRate = list[i].frameRate || list[i].frame_rate;
+            }
+        }
+        /* Carry the tier list across: the panel had to guess it. */
+        d.dash.acceptQuality = d.accept_quality || [];
+        /* Stream urls expire — `deadline` in the query is unix seconds,
+         * roughly two hours out. Stamped here so the restart paths can
+         * tell a reusable response from one whose every url is already
+         * dead: a manifest rebuilt from expired urls fails on each
+         * segment, which turns "pause overnight, press play" into an
+         * audible exit. The web player re-asks playurl instead. */
+        var rep0 = (d.dash.video && d.dash.video[0]) || {};
+        var dm = /[?&]deadline=(\d+)/.exec(String(rep0.baseUrl || ""));
+        d.dash.deadline = dm ? parseInt(dm[1], 10) : 0;
+        d.dash.fetchedAt = new Date().getTime();
+        return d.dash;
+    }
+
+    /* An app-endpoint token is only strong with the account's access_key in
+     * its signed params; without one there is no strong token to mint. */
+    function strongSignable() {
+        return typeof Auth !== "undefined" && Auth.isLoggedIn() && !!Auth.accessKey();
     }
 
     /* selftest: playurl the way a set just out of standby met it — HTTP 0 at once. */
@@ -1814,55 +1874,72 @@ var API = (function () {
             getJson(url, function (d) {
                 if (epId && PGC.preview(d)) { onFail("会员专享"); return; }
                 if (!d.dash) { onFail("no dash streams"); return; }
-                /* A 番剧 manifest has no strong token to trade up to (no app
-                 * endpoint for PGC has been verified), and the player must know:
-                 * it handed its 403s to app.js 「交给 app 端点强令牌」, app.js
-                 * (rightly) does not mint one for an episode, and the episode
-                 * went out at once with every lower tier untried — 11-21 and 11-25,
-                 * two sets, 4K hev1 refused, 「视频流被拒绝」 in two seconds. */
-                if (epId) { d.dash.noStrong = true; }
-                /* No audio at all is a silent upload, not a broken answer:
-                 * 11-20, a ten-second upload, four video tracks
-                 * and `audio: null` from the web and app endpoints alike (and
-                 * from here, asked again) — 「拼不出播放清单」 and out. mpd.js
-                 * builds it video-only. Audio that is listed and unusable is
-                 * still a manifest that cannot be built. */
-                d.dash.silent = !(d.dash.audio && d.dash.audio.length);
-
-                /* Signed in, bilibili often hands out a PCDN node as the primary
-                 * host, and those answer 403 to a plain range request. Every
-                 * representation ships alternatives, so carry them all and let
-                 * the player work down the list. Deprioritise the mcdn hosts
-                 * rather than dropping them: sometimes they are all there is. */
-                function candidates(rep) {
-                    /* MSE fetches over XHR, so no http:// twins — they would be
-                     * the same hosts listed twice. */
-                    return mirrors(rep.baseUrl || rep.base_url,
-                                   rep.backupUrl || rep.backup_url, false);
-                }
-                var kinds = ["video", "audio"];
-                for (var k = 0; k < kinds.length; k++) {
-                    var list = d.dash[kinds[k]] || [];
-                    for (var i = 0; i < list.length; i++) {
-                        list[i].urls = candidates(list[i]);
-                        list[i].baseUrl = list[i].urls[0];
-                        list[i].segments = segmentBaseOf(list[i]);
-                    }
-                }
-                /* Carry the tier list across: the panel had to guess it. */
-                d.dash.acceptQuality = d.accept_quality || [];
-                /* Stream urls expire — `deadline` in the query is unix seconds,
-                 * roughly two hours out. Stamped here so the restart paths can
-                 * tell a reusable response from one whose every url is already
-                 * dead: a manifest rebuilt from expired urls fails on each
-                 * segment, which turns "pause overnight, press play" into an
-                 * audible exit. The web player re-asks playurl instead. */
-                var rep0 = (d.dash.video && d.dash.video[0]) || {};
-                var dm = /[?&]deadline=(\d+)/.exec(String(rep0.baseUrl || ""));
-                d.dash.deadline = dm ? parseInt(dm[1], 10) : 0;
-                d.dash.fetchedAt = new Date().getTime();
-                onOk(d.dash);
+                /* An episode's 403s go to its own app endpoint (playurlPgcStrong,
+                 * 11-29) the way an upload's do — when there is an access_key
+                 * to sign it with. Without one there is nothing to trade up to,
+                 * and the player must know: it handed its 403s to app.js
+                 * 「交给 app 端点强令牌」 and the episode went out at once with
+                 * every lower tier untried — 11-21 and 11-25, two sets, 4K hev1
+                 * refused, 「视频流被拒绝」 in two seconds. */
+                if (epId && !strongSignable()) { d.dash.noStrong = true; }
+                onOk(shapeDash(d));
             }, onFail);
+        },
+
+        /* The strong token for a 番剧 episode (2026-11-29).
+         *
+         * Three sets, 11-25 to 11-28 (CN, CN, HK, 1.6.1), had every episode
+         * refused: the web token 403 on every host, file, family and tier the
+         * ladder could reach, out in seven seconds. On the same sets uploads
+         * played — on the upload app endpoint's strong token, their web
+         * tokens refused just the same. `platform` decides the token's
+         * strength (docs/播放流令牌-app端点根治.md), and the episodes had no
+         * app endpoint to ask.
+         *
+         * /pgc/player/api/playurl, signed with the TV appkey, is one. Asked
+         * from the dev machine on 11-29 for two free episodes (ep 742450,
+         * 32374), with no account: code 0, the web PGC answer's shape at the
+         * top level — segment_base and codecs included, so none of the header
+         * reads the upload's app endpoint needs — and every url
+         * platform=android where the web one's say platform=pc; the CDN
+         * answered 206 for both tracks. Region-locked episodes answer it
+         * -10403 like the web one; a 试看 says is_preview=1 the same way.
+         *
+         * Unlike the upload endpoint it lives on api.bilibili.com, where
+         * withSession() would append a second, unsigned access_key: asked
+         * `anon`, with the key inside the signed params. */
+        playurlPgcStrong: function (epId, cid, qn, onOk, onFail) {
+            if (!strongSignable()) { onFail("无 access_key，app 端点不可用"); return; }
+            var t0 = new Date().getTime();
+            var st = strongState = { t0: t0, app: "", codecs: "番剧不用", total: 0, ok: 0, bad: 0,
+                                     retried: 0, active: 0, starts: [], oldest: 0 };
+            var url = BASE + "/pgc/player/api/playurl?" +
+                Auth.signTv({ access_key: Auth.accessKey(), ep_id: epId, cid: cid,
+                              qn: qn || 80, fnval: fnvalFor(qn), fnver: 0, fourk: 1,
+                              platform: "android", mobi_app: "android", build: 7280300 });
+            getJson(url, function (d) {
+                var took = new Date().getTime() - t0;
+                st.app = took + "ms";
+                if (PGC.preview(d)) { onFail("会员专享"); return; }
+                if (!d.dash) { onFail("番剧 app 端点无 dash"); return; }
+                var dash = shapeDash(d);
+                var vAll = (dash.video || []).length, aAll = (dash.audio || []).length;
+                dash.video = (dash.video || []).filter(function (r) { return r.segments; });
+                dash.audio = (dash.audio || []).filter(function (r) { return r.segments; });
+                if (!dash.video.length || (!dash.audio.length && aAll)) {
+                    onFail("番剧 app 端点的流没给索引（视频 " + dash.video.length + "/" + vAll +
+                           "、音频 " + dash.audio.length + "/" + aAll + "）"); return;
+                }
+                /* Strong, and nothing above it: a 403 under this token walks
+                 * hosts, files and tiers, as an upload's strong manifest does. */
+                dash.strong = true;
+                dash.noStrong = true;
+                dash.strongTiming = "番剧 app 端点=" + took + "ms（自带索引和编码，不读文件头）";
+                dash.tierNote = dash.video.length + "/" + vAll + " 视频档" +
+                    (dash.video.length < vAll ? "（其余没给索引，已剔）" : "");
+                dash.duration = dash.duration || Math.round((d.timelength || 0) / 1000) || 0;
+                onOk(dash);
+            }, onFail, true, true);
         },
 
         /* Where the strong-token path is, for a watchdog in app.js. It can sit

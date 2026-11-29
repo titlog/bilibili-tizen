@@ -4717,8 +4717,11 @@
      * the one time it did, the only witness was a banner complaining it could
      * not hide. So at 8s and 20s it says where it is — app endpoint, codecs
      * query, or which header reads — and says how long it took when it ends.
-     * Behaviour is untouched: this only reports. */
-    function mintStrong(aid, cid, qn, onOk, onFail, webDash) {
+     * Behaviour is untouched: this only reports.
+     *
+     * `epId`: a 番剧 episode's, minted on its own app endpoint (11-29) — no aid
+     * needed, no header reads. */
+    function mintStrong(aid, cid, qn, onOk, onFail, webDash, epId) {
         var t0 = new Date().getTime(), finished = false;
         var bvid = (playing && playing.detail && playing.detail.bvid) || "";
         var slow = [8000, 20000], timers = [];
@@ -4733,6 +4736,12 @@
             for (var j = 0; j < timers.length; j++) { clearTimeout(timers[j]); }
             var took = new Date().getTime() - t0;
             if (took >= 8000) { report("player", "强令牌花了 " + took + "ms 才有结果 " + bvid); }
+        }
+        if (epId) {
+            API.playurlPgcStrong(epId, cid, qn,
+                function (d) { end(); onOk(d); },
+                function (why) { end(); onFail(why); });
+            return;
         }
         API.playurlDashStrong(aid, cid, qn,
             function (d) { end(); onOk(d); },
@@ -7830,8 +7839,11 @@
          * lesson of 08-11). Fails soft — got.strong becomes null and decide()
          * takes the web manifest exactly as before, with the 403 escalation
          * still available downstream. */
+        /* An episode keeps no lesson (they are written with an aid), but it
+         * does take the window below: its strong token is /pgc/player/api. */
         if (detail.epId) { report("player", "番剧 ep_id=" + detail.epId + " season_id=" + detail.seasonId +
-                " /pgc/player/web/playurl " + Diag.priv(detail.title) + "；无已验证的番剧 app 强令牌端点，不换强令牌"); }
+                " /pgc/player/web/playurl " + Diag.priv(detail.title) +
+                (Auth.isLoggedIn() && Auth.accessKey() ? "；web 令牌被拒就换番剧 app 端点强令牌" : "；没有 access_key，不换强令牌")); }
         var hintAid = detail.epId ? 0 : Player.strongHint(cid);
         if (hintAid && Auth.isLoggedIn() && Auth.accessKey()) {
             got.strong = undefined;
@@ -7879,20 +7891,24 @@
                 got.strongWhy = "";
                 decide();
             });
-        } else if (!detail.epId && webRefusedAt && new Date().getTime() - webRefusedAt < WEB_REFUSED_WINDOW &&
-                   Auth.isLoggedIn() && Auth.accessKey() && (detail.aid || (pre && pre.aid))) {
+        } else if (webRefusedAt && new Date().getTime() - webRefusedAt < WEB_REFUSED_WINDOW &&
+                   Auth.isLoggedIn() && Auth.accessKey() && (detail.epId || detail.aid || (pre && pre.aid))) {
             /* C: another video's web token was refused within the window, so
              * this one goes to the strong token at once rather than proving the
              * refusal again with its own 403s. The mint asks the web endpoint
              * in parallel anyway (codecs, and now the indexes), so the extra
              * cost on a day the web token would have worked is the app
              * endpoint's ~300 ms. No lesson is written: nothing about this
-             * video was observed. */
+             * video was observed.
+             *
+             * A 番剧 episode too (11-29): three sets whose web tokens were
+             * refused all day lost every episode to the ladder, while their
+             * uploads played on this branch. */
             got.strong = undefined;
             got.strongWhy = "近来被拒";
             report("player", Math.round((new Date().getTime() - webRefusedAt) / 60000) +
-                   " 分钟前别的视频 web 令牌被拒过，这个视频直接铸 app 端点强令牌");
-            mintStrong(detail.aid || pre.aid, cid, qnCap(), function (sd) {
+                   " 分钟前别的视频 web 令牌被拒过，这个" + (detail.epId ? "番剧直接铸番剧" : "视频直接铸") + " app 端点强令牌");
+            mintStrong(detail.aid || (pre && pre.aid), cid, qnCap(), function (sd) {
                 if (playing !== session) { report("player", "近来被拒那条路的强令牌回来时会话已经没了，丢弃"); return; }
                 got.strong = sd;
                 decide();
@@ -7902,7 +7918,7 @@
                 got.strong = null;
                 got.strongWhy = "";
                 decide();
-            });
+            }, null, detail.epId);
         }
 
         /* `fresh`: past the prefetch — decide()'s one retry asks again. */
@@ -8608,19 +8624,22 @@
              * 403 handler's rebuild through Player.swapFailed. Not marked
              * triedStrong until it worked, so that fallback is still open. */
             noteWebRefused();
-            if (!playing || playing.detail.epId || playing.route !== "dash" || playing.triedStrong ||
+            if (!playing || playing.route !== "dash" || playing.triedStrong ||
                     !Auth.isLoggedIn() || !Auth.accessKey()) {
                 Player.swapFailed(!playing ? "会话已经没了" : "这个会话换不了强令牌");
                 return;
             }
             var sessSw = playing, swapT0 = new Date().getTime(), webSw = playing.dashReady;
-            report("player", "播放中 web 令牌被拒（403），后台铸 app 端点强令牌，缓冲区里还有 " +
+            /* A 番剧 episode mints on its own app endpoint (11-29), no aid needed. */
+            var epSw = (playing.detail && playing.detail.epId) || 0;
+            report("player", "播放中 web 令牌被拒（403），后台铸" + (epSw ? "番剧" : "") + " app 端点强令牌，缓冲区里还有 " +
                    Math.round(data || 0) + " 秒，接着放");
             /* One mint, held in a slot: should the player give up waiting (its
              * ten seconds), the 403 rebuild that follows waits on this same
              * slot instead of minting a second strong manifest into a CDN that
              * is busy refusing us (review, 10-20). */
             sessSw.swapSlot = prefetchSlot(function (ok, fail) {
+                if (epSw) { mintStrong(0, sessSw.cid, qnCap(), ok, fail, webSw, epSw); return; }
                 withAid(sessSw, function (aid0) {
                     if (!aid0) { fail("手里没有 aid"); return; }
                     sessSw.swapAid = aid0;
@@ -8646,7 +8665,7 @@
                 playing.triedStrong = true;
                 if (webSw) { webSw.strongTried = true; }
                 playing.dashReady = sd;
-                Player.learnStrong(sessSw.cid, aidSw);
+                if (!epSw) { Player.learnStrong(sessSw.cid, aidSw); }
                 report("player", "换上了强令牌，没有重建：" + swapRes.covered + "/" + swapRes.total +
                        " 份文件改走 app 端点的签名，铸令牌 " + (new Date().getTime() - swapT0) + "ms" +
                        (sd.strongTiming ? "（" + sd.strongTiming + "）" : ""));
@@ -8771,8 +8790,8 @@
                 playing.expiredRefetches = (playing.expiredRefetches || 0) + 1;
                 var atExp = Player.hasPosition() ? Player.position()
                           : (lastKnownPosition || playing.startMs || 0);
-                var wantStrong = !!(!playing.detail.epId && playing.dashReady && playing.dashReady.strong &&
-                                    playing.detail.aid);
+                var wantStrong = !!(playing.dashReady && playing.dashReady.strong &&
+                                    (playing.detail.epId || playing.detail.aid));
                 playing.failed = false;
                 playing.startMs = atExp;
                 el("player-loading").className = "";
@@ -8818,7 +8837,7 @@
                             report("player", "过期重取强令牌失败（" + whyStExp +
                                    "），改试 web 端点");
                             webExp();
-                        });
+                        }, null, sessExp.detail.epId || 0);
                 } else {
                     webExp();
                 }
@@ -8836,10 +8855,13 @@
              * was hot). Straight to the strong token keeps the position and the
              * quiet pipe. Player raises this via offerStrongToken; app.js also
              * reaches it when a load fails outright. */
-            if (playing.route === "dash" && !playing.detail.epId && !playing.triedStrong &&
+            /* A 番剧 episode as well (11-29): its own app endpoint, and no aid
+             * to fetch. One that cannot mint (no access_key) has a noStrong
+             * manifest, and the player never raises this for it. */
+            if (playing.route === "dash" && !playing.triedStrong &&
                     String(data).indexOf("403") >= 0 &&
-                    playing.dashReady && !playing.dashReady.strong &&
-                    playing.detail && (playing.detail.aid || playing.detail.bvid)) {
+                    playing.dashReady && !playing.dashReady.strong && !playing.dashReady.noStrong &&
+                    playing.detail && (playing.detail.epId || playing.detail.aid || playing.detail.bvid)) {
                 /* The real playhead — lastKnownPosition freezes at 0 through the
                  * stall that precedes a 403 storm, and 2026-08-11 that rebuilt
                  * the strong manifest from 0:00 instead of where the viewer was. */
@@ -8882,9 +8904,10 @@
                  * than fall through to 「DASH 全灭」. */
                 /* A swap's mint already in flight (or landed) is this one. */
                 var swapSlotST = sessST.swapSlot;
-                withAid(sessST, function (aidST) {
+                var epST = sessST.detail.epId || 0;
+                (epST ? function (go) { go(0); } : function (go) { withAid(sessST, go); })(function (aidST) {
                     if (playing !== sessST) { report("player", "强令牌回来时会话已经没了，丢弃"); return; }
-                    if (!aidST) {
+                    if (!aidST && !epST) {
                         report("player", "铸不了强令牌：手里没有 aid，用 bvid 也换不到");
                         finalFallback("强令牌缺 aid");
                         return;
@@ -8893,15 +8916,16 @@
                         report("player", "用换令牌那次正在铸（或已铸好）的强令牌重建，不再铸第二次");
                         whenSettled(swapSlotST, ok, fail);
                     } : function (ok, fail) {
-                        mintStrong(aidST, sessST.cid, qnCap(), ok, fail, webForIndex);
+                        mintStrong(aidST, sessST.cid, qnCap(), ok, fail, webForIndex, epST);
                     })(
                         function (strongDash) {
                             if (playing !== sessST) { report("player", "强令牌回来时会话已经没了，丢弃"); return; }
                             playing.dashReady = strongDash;
                             /* Remembered now, not after a minute of playback:
                              * the fact being recorded — web refused, app
-                             * endpoint answered — has already happened. */
-                            Player.learnStrong(sessST.cid, aidST);
+                             * endpoint answered — has already happened. An
+                             * episode keeps no lesson: they are keyed to an aid. */
+                            if (!epST) { Player.learnStrong(sessST.cid, aidST); }
                             var repST = Player.pickDashVideo(strongDash);
                             report("player", "app 端点强令牌就绪，" +
                                    (strongDash.tierNote || (strongDash.video ? strongDash.video.length + " 档" : "0 档")) +
@@ -9553,19 +9577,41 @@
          * app closed) says nothing either way, and boot.js gives the update a
          * second launch; one that gets here and fails says so with Boot.fail(),
          * which the package's boot.js before 1.5.1 does not have. */
-        setTimeout(function () {
+        /* A launch put in the background before then says how it went at
+         * that moment (11-29). Five sets on a package from before 1.5.1, whose
+         * boot.js marks an update bad the first time a launch ends without
+         * Boot.ok(), lost 1.4.10 / 1.6.0 / 1.6.1 that way between 11-12 and
+         * 11-29: each such launch had written its first lines to disk — only
+         * the 15-second timer, hiding the page and an upload do that, and it
+         * lived under 15 s (one Tizen 3.0 was opened again nine seconds
+         * later) — so something hid it, and nothing after them ran. Hidden,
+         * a page's timers wait for it to come back; ended there, this check
+         * never ran. What it would have judged is all in hand: onload has
+         * finished, the js errors so far are counted, the screen is drawn. */
+        var bootJudged = false, onloadAt = new Date().getTime();
+        function judgeBoot(early) {
+            if (bootJudged) { return; }
+            bootJudged = true;
+            var ms = new Date().getTime() - onloadAt;
             if (jsErrors) {
-                report("update", "启动后两秒内出过 " + jsErrors + " 次 js 错误，这次启动不算成功（跑的是更新的话，下次打开退回安装包）");
+                report("update", (early ? "启动 " + ms + "ms 就被藏到后台，此前" : "启动后两秒内") + "出过 " + jsErrors +
+                       " 次 js 错误，这次启动不算成功（跑的是更新的话，下次打开退回安装包）");
                 try { if (Boot.fail) { Boot.fail(); } } catch (e) {}
-                return;
-            }
-            if (!screenEl.innerHTML) {
-                report("update", "启动两秒了屏幕上还什么都没有，这次启动不算成功");
+            } else if (!screenEl.innerHTML) {
+                report("update", (early ? "启动 " + ms + "ms 就被藏到后台，" : "启动两秒了") + "屏幕上还什么都没有，这次启动不算成功");
                 try { if (Boot.fail) { Boot.fail(); } } catch (e) {}
-                return;
+            } else {
+                if (early) { report("update", "启动 " + ms + "ms 就被藏到后台（两秒的检查还没到）：onload 走完了、没出过 js 错误、屏幕上有东西，算这次启动成功"); }
+                try { Boot.ok(); } catch (e) {}
             }
-            try { Boot.ok(); } catch (e) {}
-        }, 2000);
+            /* diag.js wrote its ring as the page hid, before this line. */
+            if (early) { try { if (Diag.flush) { Diag.flush(); } } catch (e) {} }
+        }
+        setTimeout(function () { judgeBoot(false); }, 2000);
+        try {
+            document.addEventListener("visibilitychange", function () { if (document.hidden) { judgeBoot(true); } });
+            window.addEventListener("pagehide", function () { judgeBoot(true); });
+        } catch (e) {}
 
         if (selftest) { SelfTest.run(); }
     };
