@@ -2,15 +2,15 @@
 
 **[中文](README.md) · English**
 
-A bilibili client for Samsung Tizen televisions, driven entirely by the remote.
-The TV talks to bilibili directly: **no backend, no proxy, no server, and your
-credentials never leave the set.**
+A bilibili client for Samsung Tizen TVs, used with the remote. The TV connects
+to bilibili directly, with no server in between, and your credentials stay on
+the TV.
 
-Several people can be signed in at once, each with their own watch history;
-what you half-watched on the phone is under the cursor when the TV comes on.
+Several accounts can be signed in on one TV, each with its own watch history,
+and a video you started on your phone can be continued on the TV.
 
-> LG webOS has a good one, [bili-webos](https://github.com/asdf17128/bili-webos).
-> The Samsung side was empty. This fills that gap.
+> LG webOS TVs already have [bili-webos](https://github.com/asdf17128/bili-webos);
+> there was nothing like it for Samsung TVs, so I wrote this.
 >
 > **Not affiliated with bilibili or Samsung.** Personal project, MIT.
 >
@@ -20,11 +20,11 @@ what you half-watched on the phone is under the cursor when the TV comes on.
 |  |  |
 |---|---|
 | ![Home](docs/screenshots/01-home.jpg) | ![Playback](docs/screenshots/03-player-danmaku.jpg) |
-| Three big cards a row, readable from the sofa; signed in, the top row is 「continue watching」 and the cursor starts on it | Danmaku drift right to left without overlapping, and pause and change speed with the video; scrubbing with thumbnail previews; up to 1080p H.265 when signed in, 4K with a 大会员 (premium) account |
+| Three large cards per row; signed in, the first row is 「continue watching」 and the cursor starts there | Danmaku drift right to left without overlapping, and pause and change speed with the video; scrubbing with thumbnail previews; up to 1080p H.265 when signed in, 4K with a 大会员 (premium) account |
 | ![Panel](docs/screenshots/04-panel.jpg) | ![Comments](docs/screenshots/05-comments.jpg) |
 | Press down while playing for the panel — **the video keeps running**: danmaku on/off, like, coin, favourite, comments and speed in one row, a follow button by the uploader; parts, the collection (long ones folded into ranges of 50, listed on the right) and related videos. Back from a related video or the uploader's page returns to the video you were watching | Comments and replies beside the video, which keeps playing |
 | ![Settings](docs/screenshots/06-settings.jpg) | ![Search](docs/screenshots/02-search.jpg) |
-| Settings: autoplay, subtitles, danmaku, quality cap, clearing watch history, self-update, diagnostic logs, and cards per row to suit the TV and the sofa | Search, with the TV's own Chinese IME one button away |
+| Settings: autoplay, subtitles, danmaku, quality cap, clearing watch history, self-update, diagnostic logs, and cards per row to suit the TV's size and viewing distance | Search, with the TV's own Chinese IME one button away |
 | ![Live](docs/screenshots/07-live.jpg) | ![Top bar](docs/screenshots/08-bar.jpg) |
 | Live: the streamers you follow who are on come first, then the whole site by popularity; inside, up and down change room like channels | Your own top bar: pick a tab up and move it left or right, take it off with down, add from the row below with one press |
 
@@ -32,8 +32,8 @@ what you half-watched on the phone is under the cursor when the TV comes on.
 
 | | |
 |---|---|
-| **Verified** | Samsung 2023 65" **CU7090**, firmware Tizen 9.0 (Chromium 120). Every measurement in this project comes from this one set |
-| **Community-tested** | Samsung 2020 55" **Q90T**, Tizen 5.5 (Chromium 69), tested by the author of [PR #2](https://github.com/titlog/bilibili-tizen/pull/2) on their branch; the old-engine compatibility comes from there |
+| **Verified** | Samsung 2023 65" **CU7090**, firmware Tizen 9.0 (Chromium 120). Development and testing happen on this set |
+| **Community-tested** | Samsung 2020 55" **Q90T**, Tizen 5.5 (Chromium 69), tested by the author of [PR #2](https://github.com/titlog/bilibili-tizen/pull/2) on their own branch; support for older systems like Tizen 5.5 was added in that PR |
 | **Community-tested** | Samsung 2020 55" **Q60T**, Tizen 5.5 (Chromium 69). Runs smoothly ([#21](https://github.com/titlog/bilibili-tizen/issues/21)) |
 | **Community-tested** | Samsung 2018 49" **UA49NU7100**, Tizen 4.0 (Chromium 56). 1.4.0 installed from source works ([#4](https://github.com/titlog/bilibili-tizen/issues/4)) |
 | **Community-tested** | Samsung 2018 75" **Q8C**, Tizen 3.0 (Chromium 47). Videos play from 1.3.4, live streams from 1.3.6 ([#5](https://github.com/titlog/bilibili-tizen/issues/5)) |
@@ -41,17 +41,17 @@ what you half-watched on the phone is under the cursor when the TV comes on.
 | **In use** | Samsung sets from 2017–2019 (Tizen 3.0–5.0, Chromium 47–63), installable from 1.2.5: the diagnostic logs show sets on 3.0, 4.0 and 5.0 playing normally too |
 | **No** | Non-Samsung sets; Samsung models from 2016 and earlier (Tizen 2.x): the engine is too old for bilibili's current streams (tried by a Tizen 2.4 owner in [#17](https://github.com/titlog/bilibili-tizen/issues/17)), and the package needs Tizen 3.0 or later |
 
-With diagnostic logs on (the default), a problem report carries the engine
-version and codec support — that is where the two "In use" rows come from.
-**Either way, if it works or fails on another model, please open an issue with
-the model and firmware version** — that is how this table grows.
+The two "In use" rows come from the diagnostic logs: they are on by default,
+and a problem report includes the engine version and the codecs the TV supports.
+**If it works or fails on another model, please open an issue with the model and
+firmware version**, and I'll add it to the table.
 
 ## Install
 
 Samsung's store does not accept third-party clients for other people's services
 (it pulled the unofficial Twitch app in 2019 for exactly that), so this is
-sideloaded — **once**; after that the app opens from the TV like any other, and
-installs new versions itself (from 1.2.0 on). Two ways:
+sideloaded. **You only do this once**; after that the app opens from the TV like any
+other, and installs new versions itself (from 1.2.0 on). There are two ways:
 
 | | Release package (recommended) | From source |
 |---|---|---|
@@ -113,8 +113,8 @@ You need Node 22.13 or newer (`node --version`), Python 3, and the
 command-line tools (**not the IDE**). Samsung sets from 2023 on only accept
 Samsung-issued distributor certificates — the ones that ship with Tizen Studio
 all fail with `Invalid certificate chain` — and the certificate is bound to the
-TV's DUID. `setup.sh` opens the Samsung account login, requests that certificate
-for you, and needs no Eclipse, no sudo, no certificate-manager GUI.
+TV's DUID. `setup.sh` opens the Samsung account login and requests that
+certificate for you, without Eclipse, sudo or the certificate manager GUI.
 
 ```bash
 git clone https://github.com/titlog/bilibili-tizen.git && cd bilibili-tizen
@@ -128,31 +128,29 @@ zsh tools/deploy.sh     # check, sign, install, launch — about 15 seconds
 > the QR sign-ins and local watch history, so accounts need scanning again;
 > progress already reported to the bilibili account is kept.
 
-> Only need the certificate, for something unrelated? It is a standalone tool:
-> **[samsung-tv-cert](https://github.com/titlog/samsung-tv-cert)**
-> [![npm](https://img.shields.io/npm/v/samsung-tv-cert.svg)](https://www.npmjs.com/package/samsung-tv-cert)
-> — `npx samsung-tv-cert --duid <your DUID>`. Useful for Jellyfin, community
-> Twitch, or anything else you sideload onto a Samsung set.
+> If you only need the certificate, the certificate part is also available as a
+> separate tool, **[samsung-tv-cert](https://github.com/titlog/samsung-tv-cert)**
+> [![npm](https://img.shields.io/npm/v/samsung-tv-cert.svg)](https://www.npmjs.com/package/samsung-tv-cert):
+> `npx samsung-tv-cert --duid <your DUID>`. It works for Jellyfin, community
+> Twitch, or anything else you sideload onto a Samsung TV.
 
 ## Accounts and privacy
 
 - QR sign-in, any number of accounts, switching needs no rescan.
-- **Credentials are stored only in the TV's local storage.** No analytics, no
-  ads, no third-party SDK. Stream URLs are pre-signed, so media requests carry
-  no account.
+- **Credentials are stored only in the TV's local storage.** The app has no
+  analytics, ads or third-party SDKs. Stream URLs come pre-signed by bilibili,
+  so media requests don't carry your account.
 - Watch progress is reported back to bilibili (every 30 s), so the phone and the
   web can pick up where the TV left off — and vice versa.
 - Like, coin and favourite write to your bilibili account, and only when you pick
   them on the TV; a coin cannot be taken back, so you pick how many first.
-- The default sign-in is the **TV login** route, signed with the official TV
-  client's appkey. That is what makes multiple accounts and progress reporting
-  possible; it also means your client presents itself to bilibili as the official
-  TV client. That is a terms-of-service judgement, not a technical one; the web
-  QR route is there if you would rather not, at the cost of one account and no
-  progress reporting. The full trade-off is in [`docs/登录路径.md`](docs/登录路径.md) (Chinese).
-- An expired token means scanning again (the refresh endpoint has not been
-  verified against the server, and guessing on the one path that holds the whole
-  household's credentials is not something this project does).
+- Sign-in uses the **TV login** by default, signed with the official TV client's
+  appkey; multiple accounts and progress reporting depend on it. It also means
+  bilibili sees your client as the official TV client. If you'd rather not, you
+  can use the web QR sign-in instead, but then only one account works and
+  progress isn't reported. The differences are in [`docs/登录路径.md`](docs/登录路径.md) (Chinese).
+- An expired token means scanning again (token refresh isn't implemented,
+  because its endpoint hasn't been verified).
 - **Diagnostic logs (from 1.3.2)**: when something goes wrong, the app sends the
   developer the information needed to find out why, and nothing that identifies
   you. It can be switched off in 设置 (settings); when reporting a problem, quote
@@ -161,15 +159,15 @@ zsh tools/deploy.sh     # check, sign, install, launch — about 15 seconds
   package (from 1.4.1), and can be switched off in 设置; or put `BILI_DIAG_TO=off`
   in `~/.bilibili-tizen.conf` and the builds you install send none.
 
-## What it does, and what it deliberately does not
+## What it does and doesn't do
 
 **Does**: recommendations / live / popular / rankings / zones / dynamic feed /
 watch-later / search with the TV's own Chinese IME, multi-part uploads, resume
 (remembers which part, picks up from the phone), autoplay next, scrub previews,
 parts and related videos over a running video, uploader pages (press the
 uploader's name in the panel, or 右 on the end-of-video screen, for everything
-they have posted; 返回 goes back to the tab you came from). About **2.5–3.5 s**
-from OK to a picture, 1080p H.265.
+they have posted; 返回 goes back to the tab you came from). It takes about
+**2.5–3.5 s** from pressing OK to a picture, 1080p H.265.
 
 **Live** (直播 in the top bar): the streamers you follow who are live come first,
 then everything live on the site by popularity; inside a room, up and down change
@@ -196,9 +194,9 @@ suit how big the TV is and how far the sofa). These come from
 The playback panel also has a row of **quality · subtitles · autoplay**: quality applies to the video you are watching only (it carries on from where it was and leaves the quality cap in settings alone); subtitles can be switched on or off and a track picked, and the language you pick is remembered (human subtitles first within a language); autoplay is one press. Back collapses the choices first, then closes the panel. This row comes from PRs #11 and #18.
 
 **Does not**:
-- **Casting from the phone.** A cast receiver has to listen on a port; a Tizen
-  web widget cannot, regardless of how official it is. The substitute is
-  watch-later: tap on the phone, open on the TV.
+- **Casting from the phone.** A cast receiver has to listen on a network port,
+  and a Tizen web app can't. Watch-later works instead: add a video on the phone,
+  open it on the TV.
 - **Liking or posting comments.** The TV's direct calls to the comment write endpoints are refused (403); comments are read-only.
 
 ## FAQ
@@ -231,33 +229,33 @@ scan from 「我的」 first.
 derives the package name from `config.xml`, so after renaming the app make sure
 it is pushing the new package.
 
-## For developers: what this platform actually allows
+## For developers: platform quirks
 
-The client is the result; the time went into finding out what the platform can
-do. Each of these cost at least a day and none of them is written down elsewhere:
+Each of these took at least a day to figure out, and I couldn't find them
+written down anywhere else:
 
-- **bilibili needs no `Referer`, but rejects by UA.** Probing with bare `curl`
-  makes every response read like "Referer required" — a false signal that nearly
-  put a proxy into this project that it never needed.
-- **This firmware's widget cannot send a `Cookie` header.** Chromium 120 silently
-  drops forbidden headers, so signed-in sessions ride in the query as
-  `access_key`. The earlier "it can" conclusion was measured with one account on
-  the set, where the measurement had no power to distinguish anything.
-- **The same upload plays on the phone and not on the TV because of playurl's
-  `platform`.** Tokens minted by the web endpoint get 403'd by strict CDN nodes;
-  tokens from the app endpoint are accepted.
-- **AVPlay plays DASH, but the manifest must arrive over HTTP**, and a widget
-  cannot listen on a port — so DASH goes through MSE. The same wall is why
-  casting cannot be built.
-- **Switching CDN nodes does not work, throttling is per IP, mirrors must be
-  ranked and never dropped.** Which mirror is dead is that day's weather: the same
-  host 403'd all evening and served all of the next.
+- **bilibili needs no `Referer`, but rejects by UA.** With `curl`'s default UA,
+  every response looks like it wants a Referer, which nearly led to adding a
+  proxy that wasn't needed.
+- **A web app on this firmware can't send a `Cookie` header.** Chromium 120
+  ignores restricted headers, so the signed-in session goes in the query as
+  `access_key`. The earlier conclusion that it could was tested with only one
+  account signed in, so the test couldn't tell the difference.
+- **A video that plays on the phone but not on the TV: it comes down to
+  playurl's `platform` parameter.** Tokens from the web endpoint are refused (403)
+  by some CDN nodes; tokens from the app endpoint are accepted.
+- **AVPlay plays DASH, but only from a manifest served over HTTP**, and a web app
+  can't listen on a port, so DASH goes through MSE. That's also why casting isn't
+  possible.
+- **Switching CDN nodes doesn't work, throttling is per IP, and mirrors can only
+  be reordered, not dropped.** Which mirrors fail changes from day to day: the
+  same host returned 403 all evening and worked fine the next.
 
-The stories behind each are in [`docs/平台坑.md`](docs/平台坑.md) (Chinese).
-[`CLAUDE.md`](CLAUDE.md) holds what is currently true, how to deploy and debug, and the
-debugging discipline; every measurement, log line and investigation — including the
-conclusions that were later overturned — is in [`docs/`](docs/) by topic, with a map at
-the top of CLAUDE.md (all Chinese).
+The details for each are in [`docs/平台坑.md`](docs/平台坑.md) (Chinese).
+[`CLAUDE.md`](CLAUDE.md) has the current conclusions and how to deploy and debug;
+measurements, how to read the logs and the investigations (including conclusions
+that were later overturned) are in [`docs/`](docs/) by topic, with an index at the
+top of CLAUDE.md (all in Chinese).
 
 ## Layout
 
@@ -282,10 +280,10 @@ CLAUDE.md     what is currently true, deploying and debugging, the traps (with a
 
 ## Debugging
 
-A retail set has every convenience switched off: `dlog` returns nothing, the Web
-Inspector port never opens, `sdb shell` is `closed`. So the app reports on
-itself — `tools/collect.mjs` listens on 8099 and `deploy.sh` writes the address
-into the build.
+On a retail TV the usual debugging tools are switched off: `dlog` returns
+nothing, the Web Inspector port never opens, and `sdb shell` is `closed`. So the
+app sends its own logs: `tools/collect.mjs` listens on 8099, and `deploy.sh`
+writes its address into the build.
 
 ```bash
 node tools/collect.mjs | tee /tmp/bili.log   # terminal 1, first
@@ -300,10 +298,11 @@ lines within five minutes, and a redeploy restores it at once.
 zsh tools/deploy.sh --selftest
 ```
 
-walks the whole flow on the set unattended — grid, playback, panel, scrolling,
-scrubbing, long seeks across the buffer, pause, resume, exit, accounts, settings,
-favourites and followings, comments, subtitles — reporting each step. **It is the only way to check a build without someone on the sofa.**
-Install a normal build again when it is done.
+goes through the whole app on the TV by itself (grid, playback, panel,
+scrolling, scrubbing, long seeks across the buffer, pause, resume, exit,
+accounts, settings, favourites and followings, comments, subtitles) and reports
+each step, so nobody has to sit at the TV. Install a normal build again when it
+is done.
 
 ## Licence
 
