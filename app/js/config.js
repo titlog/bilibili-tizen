@@ -18,3 +18,8 @@ var SELFTEST = false;
  * "off" means nothing is uploaded; anything else is where to send instead
  * (deploy.sh --diag, the local stand-in). Selftest builds never upload. */
 var DIAG_TO = "";
+
+/* Dev only: where update.js looks for a manifest (deploy.sh writes it from
+ * BILI_UPDATE_MANIFEST, to test self-update on the set). Honoured only when
+ * REPORT_TO is set; empty means the repository, like a release. */
+var UPDATE_MANIFEST = "";

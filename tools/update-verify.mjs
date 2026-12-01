@@ -299,5 +299,17 @@ next = await fire();
 ok(/^不用下载/.test(lastReport()) && next === E, "从后台回来的那次照查，之后 " + Math.round(next / MIN / 60) + " 小时");
 ok(!/titdev|githubusercontent|jsdelivr|清单来自/.test(S2.Update.status().lastResult), "设置页能读到的结果里没有下载地址：「" + S2.Update.status().lastResult + "」");
 
+console.log("醒来时换上下好的版本：Update.pending() 认哪个（12-01）");
+const pend = (store, running) => {
+  const c = loadUpdate({ localStorage: store, setTimeout: () => 0, clearTimeout() {} });
+  c.Boot.info = () => ({ packaged: "1.2.0", running, note: "" });
+  return c.Update.pending();
+};
+ok(pend(storage({ "bili.update.meta": meta("9.0.0") }), "1.2.0") === "9.0.0", "下好的 9.0.0 比正在跑的 1.2.0 新 → 9.0.0");
+ok(pend(storage({ "bili.update.meta": meta("9.0.0") }), "9.0.0") === "", "正在跑的就是它 → 空");
+ok(pend(storage(), "1.2.0") === "", "没下过 → 空");
+ok(pend(storage({ "bili.update.meta": meta("9.0.0"), "bili.update.bad": JSON.stringify({ "9.0.0": 1 }) }), "1.2.0") === "", "标坏过 → 空");
+ok(pend(storage({ "bili.update.meta": meta("9.0.0", { shell: 99 }) }), "1.2.0") === "", "要新安装包才能跑（shell 太新）→ 空");
+
 console.log(failed ? `✗ ${failed} 处不对` : "✓ 自更新全部通过");
 process.exit(failed ? 1 : 0);

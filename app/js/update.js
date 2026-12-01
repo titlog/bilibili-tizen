@@ -9,7 +9,10 @@
  * crypto.subtle cannot verify anything and so never updates.
  *
  * Applied at the next launch, never mid-run: replacing code under a playing
- * video or an open screen is a class of bug this app does not need. Checked a
+ * video or an open screen is a class of bug this app does not need. The one
+ * exception is a set back from half an hour or more asleep, at a moment the
+ * screen gets redrawn from scratch anyway (applyNow, called by app.js): then
+ * the page reloads into the downloaded version. Checked a
  * minute after every launch (boot-time fetches lose races to the player —
  * measured here, see CLAUDE.md), never while something is playing; while the
  * app stays open, every six hours — sooner after a check that failed
@@ -273,6 +276,41 @@ var Update = (function () {
         }), function (why) { finish("取不到 manifest：" + why, true, done); });
     }
 
+    /* ---- a downloaded version, taken into use without a launch ---- */
+
+    /* Away this long and back, a version downloaded earlier is put to use then
+     * and there — app.js picks the moment, a screen it was about to redraw from
+     * scratch anyway. An update used to run only at a launch, and Tizen
+     * suspends far more than it relaunches: 11-30, S2BW-RG2V downloaded 1.6.2
+     * at 18:11 on 11-29, slept 23 hours, woke, and ran 1.6.0 all evening (two
+     * uploads, both on 1.6.0). Half an hour is a set switched off and on, not
+     * a viewer who looked at another app for a minute. */
+    var RELOAD_AWAY = 30 * 60000;
+
+    /* The version boot.js would run on the next launch, when it is newer than
+     * this one; "" otherwise. Its own tests (choose()): newer, a shell this
+     * boot.js has, not marked bad. */
+    function pending() {
+        var m = stored(), running = Boot.info().running;
+        if (!m || !m.version || Boot.cmp(m.version, running) <= 0) { return ""; }
+        if ((m.shell || 1) > Boot.SHELL) { return ""; }
+        if (Boot.isBad && Boot.isBad(m.version)) { return ""; }
+        return m.version;
+    }
+    /* Reload the page, and boot.js takes it from there by a launch's rules —
+     * a version that cannot reach its first screen is still dropped. The log
+     * line goes into the diagnostics ring before the page goes; the second
+     * before it lets requests already on their way finish (the progress
+     * report of a video just left, which the phone's 继续观看 reads). */
+    function applyNow(why) {
+        var v = pending();
+        if (!v) { return false; }
+        report("update", why + "：重新加载页面，换上下好的 " + v + "（正在跑 " + Boot.info().running + "）");
+        try { if (typeof Diag !== "undefined" && Diag.flush) { Diag.flush(); } } catch (e) {}
+        setTimeout(function () { try { location.reload(); } catch (e) {} }, 1000);
+        return true;
+    }
+
     /* ---- schedule ---- */
 
     function schedule(ms) {
@@ -328,6 +366,11 @@ var Update = (function () {
             firstOfRun = true;
             schedule(FIRST_DELAY);
         },
+        /* A downloaded version waiting for a launch, and taking it into use
+         * now (see RELOAD_AWAY). */
+        pending: pending,
+        applyNow: applyNow,
+        RELOAD_AWAY: RELOAD_AWAY,
         enabled: enabled,
         setEnabled: function (on) {
             try { Settings.set(SETTING, !!on); } catch (e) {}

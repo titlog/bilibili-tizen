@@ -3091,12 +3091,96 @@ var SelfTest = (function () {
         }]
     );
 
+    /* --wakeupdate (12-01): a version downloaded before the set slept goes in
+     * when it wakes (update.js 「applyNow」) — at once on the home screen; at
+     * the end of the video when one was playing. Three loads of the page, the
+     * thread carried by localStorage: the package downloads the first test
+     * version and a wake on the home screen reloads into it; that one downloads
+     * the second, plays, wakes (no reload), returns (reload); the third says
+     * what it runs. Needs a dev build pointed at a local update host that
+     * serves two versions in turn (BILI_UPDATE_MANIFEST, deploy.sh). */
+    var WK = "st.wakeupdate", wk = {};
+    function wkState() {
+        var s = null;
+        try { s = JSON.parse(localStorage.getItem(WK)); } catch (e) {}
+        /* A run cut short leaves its state behind: ten minutes on, it is not this run's. */
+        return s && s.at && new Date().getTime() - s.at < 600000 ? s : {};
+    }
+    function wkSet(o) { o.at = new Date().getTime(); try { localStorage.setItem(WK, JSON.stringify(o)); } catch (e) {} }
+    var wakeSteps = [
+        ["首页加载出卡片", 500, function () {
+            return count("#feed-grid .card") > 1 ? null : WAIT;
+        }, 20000, "20 秒了首页还没有卡片"],
+        ["上一轮要换上的版本，这一轮在跑", 100, function () {
+            wk.st = wkState();
+            var running = Boot.info().running;
+            if (!wk.st.expect) { post("第一轮：跑的是 " + running); return null; }
+            post((wk.st.phase === "idle" ? "第二轮（首页上醒来后重新加载的）" : "第三轮（退出播放后重新加载的）") + "：跑的是 " + running);
+            return running === wk.st.expect ? null : "要换上 " + wk.st.expect + "，跑的是 " + running;
+        }],
+        ["查更新，下载下一个测试版本", 300, function () {
+            if (wk.st.phase === "play") { post("跳过：两条路都走过了"); return null; }
+            if (!wk.asked) { wk.asked = true; Update.check(function (r) { wk.result = r; }); }
+            if (wk.result === undefined) { return WAIT; }
+            wk.v = Update.pending();
+            post("检查：" + wk.result + " → 等着换上的 " + (wk.v || "（没有）"));
+            return wk.v ? null : "查完了 Update.pending() 还是空的";
+        }, 60000, "60 秒了检查还没有结果"],
+        ["醒来但只离开了 5 分钟：不重新加载", 300, function () {
+            if (wk.st.expect) { return null; }
+            if (!wk.shortAt) { wk.shortAt = new Date().getTime(); window.__stWake(5 * 60000); return WAIT; }
+            return new Date().getTime() - wk.shortAt < 3000 ? WAIT : null;
+        }, 10000],
+        ["首页上醒来（离开 31 分钟）→ 重新加载", 300, function () {
+            if (wk.st.expect) { return null; }
+            if (!wk.fired) {
+                wk.fired = true;
+                wkSet({ phase: "idle", expect: wk.v });
+                post("等重新加载，换上 " + wk.v);
+                window.__stWake(31 * 60000);
+            }
+            return WAIT;
+        }, 8000, "8 秒了页面没有重新加载"],
+        ["打开推荐第一个视频", 300, function () {
+            if (wk.st.phase !== "idle") { return null; }
+            window.__stNoHistory = true;
+            return swOpen(0);
+        }],
+        ["出画面、播过 3 秒", 1000, function () {
+            if (wk.st.phase !== "idle") { return null; }
+            if (visible("shell") || visible("player-loading")) { return WAIT; }
+            return swPos() > 3000 ? null : WAIT;
+        }, 30000, function () { return "30 秒了还没播到 3 秒（位置 " + Math.round(swPos() / 1000) + "s）"; }],
+        ["播放中醒来（离开 31 分钟）：不重新加载，接着放", 300, function () {
+            if (wk.st.phase !== "idle") { return null; }
+            if (!wk.playWokeAt) { wk.playWokeAt = new Date().getTime(); wk.pos = swPos(); window.__stWake(31 * 60000); return WAIT; }
+            if (new Date().getTime() - wk.playWokeAt < 4000) { return WAIT; }
+            var moved = swPos() - wk.pos;
+            return visible("shell") ? "醒来之后回到了网格" : moved > 2000 ? null : "醒来之后 4 秒只走了 " + (moved / 1000).toFixed(1) + " 秒";
+        }, 10000],
+        ["退出播放 → 重新加载", 300, function () {
+            if (wk.st.phase !== "idle") { return null; }
+            if (!wk.left) {
+                wk.left = true;
+                wkSet({ phase: "play", expect: wk.v });
+                post("等重新加载，换上 " + wk.v);
+                key(KEY.RETURN);
+            }
+            return WAIT;
+        }, 8000, "8 秒了页面没有重新加载"],
+        ["收尾", 100, function () {
+            if (wk.st.phase === "play") { try { localStorage.removeItem(WK); } catch (e) {} post("三轮走完：首页上醒来、退出播放，两条路都换上了下好的版本"); }
+            return null;
+        }]
+    ];
+
     function run() {
         var i = 0, failures = 0;
         if (SELFTEST === "subtitles") { steps = controlSteps; window.__stNoHistory = true; }
         if (SELFTEST === "dmperf") { steps = dmperfSteps; }
         if (SELFTEST === "tokenswap") { steps = swapSteps; }
         if (SELFTEST === "diag") { steps = diagSteps; }
+        if (SELFTEST === "wakeupdate") { steps = wakeSteps; }
         post("开始");
         function next() {
             if (i >= steps.length) {

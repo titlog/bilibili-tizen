@@ -62,6 +62,8 @@ git show HEAD:app/js/config.js | grep -q '^var SELFTEST = false;' \
   || { echo "  HEAD 的 config.js 里 SELFTEST 不是 false —— 拒绝发布"; exit 1; }
 git show HEAD:app/js/config.js | grep -q '^var DIAG_TO = "";' \
   || { echo "  HEAD 的 config.js 里 DIAG_TO 不是空的 —— 拒绝发布"; exit 1; }
+git show HEAD:app/js/config.js | grep -q '^var UPDATE_MANIFEST = "";' \
+  || { echo "  HEAD 的 config.js 里 UPDATE_MANIFEST 不是空的 —— 拒绝发布"; exit 1; }
 # Without a receiving address the diagnostics this release exists to carry go
 # nowhere, silently: 设置 would say 已开启 and nothing would ever arrive.
 git show HEAD:app/js/diag.js | grep -q '^    var ENDPOINT = "https://[^"]*";' \
@@ -137,6 +139,8 @@ if not re.search(r'^var SELFTEST = false;', cfg, re.M):
     problems.append("config.js: SELFTEST is not false")
 if not re.search(r'^var DIAG_TO = "";', cfg, re.M):
     problems.append("config.js: DIAG_TO is not empty")
+if not re.search(r'^var UPDATE_MANIFEST = "";', cfg, re.M):
+    problems.append("config.js: UPDATE_MANIFEST is not empty")
 
 def certs(xml):
     for b64 in re.findall(r"<X509Certificate>\s*(.*?)\s*</X509Certificate>", xml, re.S):

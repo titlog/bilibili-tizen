@@ -163,6 +163,25 @@ ok(s.info.running === "9.0.5" && !/没走到首页/.test(s.info.note || ""),
    "再打开还是 9.0.5，不当没走到首页（" + (s.info.note || "没有说明") + "）");
 await page.evaluate(() => Boot.ok());
 
+console.log("发布 9.0.7，不重开：醒来时换上（12-01，挂起 23 小时醒来还跑着旧版）");
+publish("9.0.7", marker("9.0.7"));
+r = await check();
+ok(/^已下载 9\.0\.7/.test(r), "检查：" + r);
+ok(await page.evaluate(() => Update.pending()) === "9.0.7", "Update.pending() = 9.0.7");
+await page.evaluate(() => { window.__e2eSamePage = 1; window.__stWake(5 * 60000); });
+await sleep(1500);
+s = await state();
+ok(s.info.running === "9.0.5" && await page.evaluate(() => window.__e2eSamePage === 1), "只离开 5 分钟：不重新加载，还是 9.0.5");
+const reloaded = page.waitForEvent("load", { timeout: 8000 }).then(() => true, () => false);
+await page.evaluate(() => window.__stWake(31 * 60000));
+ok(await reloaded, "离开 31 分钟、停在首页：页面自己重新加载了");
+await sleep(2600);
+s = await state();
+ok(s.info.running === "9.0.7" && s.marker === "9.0.7" && s.onload && s.screen, "重新加载之后跑的是 9.0.7、首页画出来了");
+ok(s.booting === null, "两秒的检查照常走完、清掉了 booting（" + s.booting + "）");
+ok(await page.evaluate(() => Update.pending()) === "", "跑上之后 Update.pending() 是空的");
+ok(reports.some((x) => /^update: 醒来（离开了 31 分钟）：重新加载页面，换上下好的 9\.0\.7（正在跑 9\.0\.5）/.test(x)), "日志说了为什么重新加载");
+
 console.log("发布一个启动就抛错的 9.1.0");
 publish("9.1.0", (b) => { b.files["js/app.js"] = 'throw new Error("e2e: broken build");\n' + b.files["js/app.js"]; });
 r = await check();
@@ -176,6 +195,7 @@ ok(s.info.running === s.info.packaged && s.onload && s.screen, "再打开一次�
 ok(/没走到首页（启动时出了错）.*标坏/.test(s.info.note), "原因：" + s.info.note);
 r = await check();
 ok(/启动失败过/.test(r), "线上还是 9.1.0 时：" + r);
+ok(await page.evaluate(() => Update.pending()) === "", "标坏的 9.1.0 不算等着换上的（Update.pending() 是空的）");
 
 console.log("篡改和旧版本");
 publish("9.2.0", null, { corrupt: true });

@@ -57,6 +57,7 @@ zsh tools/deploy.sh --tokenswap # 只测「播放中 web 令牌被拒 → 换强
 zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，使用真实媒体
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
+BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
 node tools/diag-logs.mjs        # 读别人电视传上来的诊断日志（--device 编号 / <id>）
 zsh tools/release.sh            # 给陌生人的发布包 → dist/
 ```
@@ -69,7 +70,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   `BILI_PROFILE="<名字>"`。→ `docs/部署与发布.md`
 - `deploy.sh` 把开发机地址写进 `config.js` 的 `REPORT_TO`、按需写 `SELFTEST`，打完包、任何退出都改回去 ——
   **地址和 `SELFTEST=true` 都不能进提交**。换了网络要重新部署，否则电视往旧地址报。
-- **测试构建不能留在电视上**：`--subtitles` / `--selftest` / `--tokenswap` / `--dmperf` / `--diag` 跑完马上 `zsh tools/deploy.sh` 装回正常构建。
+- **测试构建不能留在电视上**：`--subtitles` / `--selftest` / `--tokenswap` / `--dmperf` / `--diag` / `--wakeupdate` 跑完马上 `zsh tools/deploy.sh` 装回正常构建
+  （`--wakeupdate` 之后电视上跑着测试版本的更新包，装回的正常构建版本号要比测试版本高，否则 boot.js 接着跑那份测试包）。
 - 应用编号 `BiliTvApp0.Bilibili`；签名档 / 证书目录叫 `BiliSpike` 是证书的名字，和编号无关。
 - 分发证书大约 **2027-08 过期**，重签：`node tools/samsung-cert.mjs`。这一代电视必须用三星签发的
   分发证书，Tizen 自带的一律 `Invalid certificate chain`。证书、密码都在仓库外。→ `docs/部署与发布.md`
@@ -81,7 +83,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
    `git add update && git commit -m "更新包 x.y.z" && git tag vx.y.z && git push origin master vx.y.z`
    —— tag 要一起推：manifest 从 master 取，bundle 从 tag 取。
 3. `zsh tools/release.sh` 出 wgt，`gh release create`，说明中英双份（照前几版的格式）。
-4. 装着 1.2.0 以后版本的电视会自己更新。用更新包启动、两秒内出了 js 错误或屏幕是空的，下次就退回安装包、那一版标坏；
+4. 装着 1.2.0 以后版本的电视会自己更新：下次打开生效，**睡了半小时以上醒来、停在首页或退出播放回到网格时当场重新加载换上**（1.6.3 起，`Update.applyNow`，
+   扫码页、账号页、搜索、「我的」不换；挂起 23 小时醒来还跑旧版的那台见 `docs/自动更新.md`「醒来时换上」）。用更新包启动、两秒内出了 js 错误或屏幕是空的，下次就退回安装包、那一版标坏；
    没出错就没了的（开机时被打断之类，11-07、11-14 各有一台因此丢了 1.4.14）再给一次，**连着两次**才标坏 —— 这条在 boot.js 里，
    只随安装包走，1.5.1 以前装的电视还是一次就标坏。**两秒的检查之前就被藏到后台的，app.js 当场按那一刻判**（11-29，随更新包走，
    老安装包也管用：五台老安装包这样丢过版本，启动写了头几行就被藏起来、进程没了）。**发布包绝不能用 `SamsungBili` 签**（里面有账号邮箱、真名、DUID），

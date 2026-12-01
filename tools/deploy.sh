@@ -25,6 +25,13 @@ SELFTEST=false
 # 2026-10-21), sent to BILI_DIAG_TO — by default tools/diag-local.mjs on this
 # machine, which has to be running: node tools/diag-local.mjs
 [ "$1" = "--diag" ] && SELFTEST='"diag"'
+# --wakeupdate: a version downloaded before the set slept goes in when it wakes
+# (selftest.js, 2026-12-01) — three loads of the page. Needs BILI_UPDATE_MANIFEST
+# pointing at a local host that serves two test versions in turn.
+[ "$1" = "--wakeupdate" ] && SELFTEST='"wakeupdate"'
+# BILI_UPDATE_MANIFEST=http://<this machine>:<port>/manifest.json: where this
+# development build looks for updates (update.js honours it only when REPORT_TO
+# is set) — to test self-update on the set. Reset on exit like the rest.
 
 export PATH="$HOME/tizen-studio/tools:$HOME/tizen-studio/tools/ide/bin:$PATH"
 
@@ -90,6 +97,7 @@ src = open(p).read()
 src = re.sub(r'var SELFTEST = (?:[a-z]+|"[a-z]+");', 'var SELFTEST = false;', src)
 src = re.sub(r'var REPORT_TO = "[^"]*";', 'var REPORT_TO = "";', src, count=1)
 src = re.sub(r'var DIAG_TO = "[^"]*";', 'var DIAG_TO = "";', src, count=1)
+src = re.sub(r'var UPDATE_MANIFEST = "[^"]*";', 'var UPDATE_MANIFEST = "";', src, count=1)
 open(p, "w").write(src)
 PY
 }
@@ -110,10 +118,13 @@ HOST_IP=$(ipconfig getifaddr "$NET_IF")
 # collector already has every line). Unset, a build from source uploads like a
 # release package (from 10-23, issue #7: a stranger's source build failed and
 # nothing reached anybody). Selftest builds never upload (diag.js).
-APP="$APP" HOST_IP="$HOST_IP" SELFTEST="$SELFTEST" DIAG_TO="${BILI_DIAG_TO:-}" python3 - <<'PY'
+APP="$APP" HOST_IP="$HOST_IP" SELFTEST="$SELFTEST" DIAG_TO="${BILI_DIAG_TO:-}" UPDATE_MANIFEST="${BILI_UPDATE_MANIFEST:-}" python3 - <<'PY'
 import os, re
 p = os.path.join(os.environ["APP"], "js", "config.js")
 src = open(p).read()
+src = re.sub(r'var UPDATE_MANIFEST = "[^"]*";', 'var UPDATE_MANIFEST = "%s";' % os.environ["UPDATE_MANIFEST"], src, count=1)
+if os.environ["UPDATE_MANIFEST"]:
+    print("  update manifest -> %s" % os.environ["UPDATE_MANIFEST"])
 src = re.sub(r'var REPORT_TO = "[^"]*";',
              'var REPORT_TO = "http://%s:8099/report";' % os.environ["HOST_IP"], src, count=1)
 src = re.sub(r'var SELFTEST = (?:[a-z]+|"[a-z]+");',

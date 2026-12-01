@@ -2488,6 +2488,13 @@
     var hiddenAt = 0, lastBeat = 0, lastWake = 0;
     /* A wake that arrived while a video was playing, waiting for the end of it. */
     var pendingWake = false;
+    /* A downloaded version that a wake found waiting (update.js 「applyNow」):
+     * the screen it would have redrawn was busy, so it goes in at the end of
+     * the video, the same moment the owed refresh would have been paid. */
+    var owedUpdate = false;
+    function updateWaiting(awayMs) {
+        try { return awayMs >= Update.RELOAD_AWAY ? Update.pending() : ""; } catch (e) { return ""; }
+    }
 
     /* Everything a fresh arrival at the home screen means. Two callers: the wake
      * itself, and the end of playback when the wake was owed. */
@@ -2521,7 +2528,17 @@
      * away. Only the feed is stale; the screen the viewer chose is not ours to
      * replace. Clearing the caches still happens either way, so coming back to
      * 推荐 later refetches. */
-    function payOwedWake() {
+    function payOwedWake(continuing) {
+        /* The version that waited goes in on the way back to a feed, and only
+         * then: 搜索 and 我的 are not ours to replace (below), and a viewer on
+         * the way to an UP 主页 (`continuing`) is not going back to anything.
+         * Either keeps it owed for the next video's end. */
+        if (owedUpdate && !continuing && state.screen !== "search" && state.screen !== "mine") {
+            owedUpdate = false;
+            try {
+                if (Update.applyNow("退出播放，挂起前下好的版本这时换上")) { pendingWake = false; return true; }
+            } catch (e) {}
+        }
         if (!pendingWake) { return false; }
         pendingWake = false;
         feedCache = {};
@@ -2542,6 +2559,10 @@
         lastWake = now;
         report("lifecycle", why + "，离开了 " + Math.round(awayMs / 1000) + " 秒");
         try { Update.wake(); } catch (e) {}   /* waits out playback by itself */
+        /* A version downloaded before the set slept: wherever this wake would
+         * redraw the home screen, the reload into it does that instead. */
+        var newer = updateWaiting(awayMs);
+        if (newer && (playing || pendingNext || liveRoom)) { owedUpdate = true; }
 
         /* A set that suspended in the middle of a video comes back to the video.
          * Playback owns the screen and its own recovery ladders; a feed reload
@@ -2565,14 +2586,14 @@
          * through stopPlayback, which pays it. */
         if (playing || pendingNext) {
             pendingWake = true;
-            report("lifecycle", "正在播放，先不动它 —— 退出播放时再补上重刷");
+            report("lifecycle", "正在播放，先不动它 —— 退出播放时再补上重刷" + (newer ? "，顺带换上下好的 " + newer : ""));
             return;
         }
         /* A live room comes back to a stream that has moved on without it:
          * start again at what is live now. The feed refresh is owed, as above. */
         if (liveRoom) {
             pendingWake = true;
-            report("lifecycle", "正在看直播，重新连到现在的画面 —— 退出时再补上重刷");
+            report("lifecycle", "正在看直播，重新连到现在的画面 —— 退出时再补上重刷" + (newer ? "，顺带换上下好的 " + newer : ""));
             liveRoom.tries = 0;
             /* The socket slept with the set; the new picture brings a new one. */
             stopLiveDanmaku(liveRoom);
@@ -2585,7 +2606,8 @@
          * waiting to be told who is watching. Answering it for them is worse
          * than a stale screen. */
         if (state.screen === "login" || state.screen === "accounts") {
-            report("lifecycle", "停在" + (state.screen === "login" ? "扫码页" : "账号页") + "，不动它");
+            report("lifecycle", "停在" + (state.screen === "login" ? "扫码页" : "账号页") + "，不动它" +
+                   (newer ? "（下好的 " + newer + " 等下次醒来或打开）" : ""));
             return;
         }
         /* Same rule as payOwedWake: a screen the viewer chose — search results,
@@ -2595,10 +2617,13 @@
             feedCache = {};
             serverHistory = { at: 0, items: null };
             report("lifecycle", "缓存已清 —— 但观众停在" +
-                   (state.screen === "search" ? "搜索" : "我的") + "，屏幕不动它");
+                   (state.screen === "search" ? "搜索" : "我的") + "，屏幕不动它" + (newer ? "（下好的 " + newer + " 等下次醒来或打开）" : ""));
             return;
         }
 
+        if (newer) {
+            try { if (Update.applyNow("醒来（离开了 " + Math.round(awayMs / 60000) + " 分钟）")) { return; } } catch (e) {}
+        }
         freshHome();
     }
 
@@ -2639,7 +2664,9 @@
                              tsSilent: liveRoom.tsSilent, flvGaveUp: liveRoom.flvGaveUp, flvDead: liveFlvDead,
                              dm: liveRoom.dmConn ? liveRoom.dmConn.stats() : null };
     };
-    window.__stWake = function () { lastWake = 0; wokeUp("自测模拟关机再开机", AWAY_MS); };
+    /* `away`: how long the pretend sleep was (update-e2e passes over half an
+     * hour, to reach the reload into a downloaded version). */
+    window.__stWake = function (away) { lastWake = 0; wokeUp("自测模拟关机再开机", away || AWAY_MS); };
 
     /* Nor can a key press make a video end — not inside a run that has to
      * finish in a couple of minutes. The end-of-video screen went onto the
@@ -8504,7 +8531,7 @@
         /* Unless the set slept through the middle of this video, in which case
          * what is behind the player is last night's screen and the owed refresh
          * is paid here instead of restoring it. */
-        var owed = payOwedWake();
+        var owed = payOwedWake(!!then);
         if (then) { then(); return; }
         if (owed) { return; }
         /* Back to the grid the viewer was browsing, at the card they picked. */
