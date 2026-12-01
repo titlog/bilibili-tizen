@@ -3180,8 +3180,8 @@ var SelfTest = (function () {
      * on with its remote. Holding the update host's answers while it comes back
      * stands in for the network returning late, which applyWhenOnline waits
      * out. The threshold is lowered to a minute for the run. On the UE65CU7090
-     * a remote power-off did not bring the app back: no line after it, and the
-     * next launch two hours on was a new process. */
+     * a remote power-off closes the app in front (no line after it, the next
+     * launch a new process), so there the background route is the one to use. */
     var wakeRealSteps = [
         ["首页加载出卡片", 500, function () {
             return count("#feed-grid .card") > 1 ? null : WAIT;
@@ -3193,7 +3193,7 @@ var SelfTest = (function () {
             var running = Boot.info().running;
             if (!wk.st.expect) { post("第一轮：跑的是 " + running); return null; }
             try { localStorage.removeItem(WK); } catch (e) {}
-            post("第二轮（关电视再打开后重新加载的）：跑的是 " + running);
+            post("第二轮（醒来后重新加载的）：跑的是 " + running);
             return running === wk.st.expect ? null : "要换上 " + wk.st.expect + "，跑的是 " + running;
         }],
         ["查更新，下载测试版本", 300, function () {
