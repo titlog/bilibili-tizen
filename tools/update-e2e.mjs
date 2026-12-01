@@ -172,15 +172,29 @@ await page.evaluate(() => { window.__e2eSamePage = 1; window.__stWake(5 * 60000)
 await sleep(1500);
 s = await state();
 ok(s.info.running === "9.0.5" && await page.evaluate(() => window.__e2eSamePage === 1), "只离开 5 分钟：不重新加载，还是 9.0.5");
-const reloaded = page.waitForEvent("load", { timeout: 8000 }).then(() => true, () => false);
+/* 醒来时网络常常还没回来（6–20 秒）：断着网醒来，不重新加载；等的时候按了键，这次就不换 */
+await page.context().setOffline(true);
 await page.evaluate(() => window.__stWake(31 * 60000));
-ok(await reloaded, "离开 31 分钟、停在首页：页面自己重新加载了");
+await sleep(5000);
+ok(await page.evaluate(() => window.__e2eSamePage === 1 && Boot.info().running === "9.0.5"), "断着网醒来（离开 31 分钟）：5 秒里没有重新加载，在等网络");
+await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { keyCode: 39, bubbles: true })));
+await page.context().setOffline(false);
+await sleep(4500);
+ok(await page.evaluate(() => window.__e2eSamePage === 1), "等网络的时候按了一下键，网络回来之后也不重新加载");
+ok(reports.some((x) => /^update: 醒来（离开了 31 分钟）：等网络的时候观众开始用了（\d+ 秒），下好的 9\.0\.7 这次不换/.test(x)), "日志说了这次为什么不换");
+await page.context().setOffline(true);
+const reloaded = page.waitForEvent("load", { timeout: 12000 }).then(() => true, () => false);
+await page.evaluate(() => window.__stWake(31 * 60000));
+await sleep(3000);
+ok(await page.evaluate(() => window.__e2eSamePage === 1), "再断着网醒来：还在等");
+await page.context().setOffline(false);
+ok(await reloaded, "网络回来（没按键）：页面自己重新加载了");
 await sleep(2600);
 s = await state();
 ok(s.info.running === "9.0.7" && s.marker === "9.0.7" && s.onload && s.screen, "重新加载之后跑的是 9.0.7、首页画出来了");
 ok(s.booting === null, "两秒的检查照常走完、清掉了 booting（" + s.booting + "）");
 ok(await page.evaluate(() => Update.pending()) === "", "跑上之后 Update.pending() 是空的");
-ok(reports.some((x) => /^update: 醒来（离开了 31 分钟）：重新加载页面，换上下好的 9\.0\.7（正在跑 9\.0\.5）/.test(x)), "日志说了为什么重新加载");
+ok(reports.some((x) => /^update: 醒来（离开了 31 分钟）：网络通了（[\d.]+ 秒，问了 \d+ 次），重新加载页面，换上下好的 9\.0\.7（正在跑 9\.0\.5）/.test(x)), "日志说了为什么重新加载");
 
 console.log("发布一个启动就抛错的 9.1.0");
 publish("9.1.0", (b) => { b.files["js/app.js"] = 'throw new Error("e2e: broken build");\n' + b.files["js/app.js"]; });

@@ -11,8 +11,9 @@
  * Applied at the next launch, never mid-run: replacing code under a playing
  * video or an open screen is a class of bug this app does not need. The one
  * exception is a set back from half an hour or more asleep, at a moment the
- * screen gets redrawn from scratch anyway (applyNow, called by app.js): then
- * the page reloads into the downloaded version. Checked a
+ * screen gets redrawn from scratch anyway (applyWhenOnline, called by app.js):
+ * then, once the network answers, the page reloads into the downloaded
+ * version. Checked a
  * minute after every launch (boot-time fetches lose races to the player —
  * measured here, see CLAUDE.md), never while something is playing; while the
  * app stays open, every six hours — sooner after a check that failed
@@ -297,18 +298,73 @@ var Update = (function () {
         if (Boot.isBad && Boot.isBad(m.version)) { return ""; }
         return m.version;
     }
-    /* Reload the page, and boot.js takes it from there by a launch's rules —
-     * a version that cannot reach its first screen is still dropped. The log
-     * line goes into the diagnostics ring before the page goes; the second
-     * before it lets requests already on their way finish (the progress
-     * report of a video just left, which the phone's 继续观看 reads). */
-    function applyNow(why) {
+    /* Reload the page once the network answers, and boot.js takes it from
+     * there by a launch's rules — a version that cannot reach its first screen
+     * is still dropped.
+     *
+     * Not at once: a set back from sleep often has no network for its first
+     * 6–20 seconds (docs/历史续播与唤醒.md), and a reload into that boots into
+     * errors — telegram's 「连不上 Telegram」 page, douyin's signing frame. So
+     * one small request to the first manifest host first (cache-busted: an
+     * answer out of the HTTP cache proves nothing), every PROBE_EVERY until it
+     * answers or PROBE_FOR runs out. Meanwhile the viewer may have started:
+     * a key pressed after `grace` ms, or opts.ok() saying the screen moved on,
+     * and this one does not reload — opts.gaveUp(why) lets app.js owe it to a
+     * later moment. The log lines go into the diagnostics ring before the page
+     * goes; the second before the reload lets requests already on their way
+     * finish (the progress report of a video just left, which the phone's
+     * 继续观看 reads). */
+    var PROBE_FOR = 40000, PROBE_EVERY = 2000, lastKey = 0, applying = false;
+    function applyWhenOnline(why, opts) {
+        opts = opts || {};
         var v = pending();
-        if (!v) { return false; }
-        report("update", why + "：重新加载页面，换上下好的 " + v + "（正在跑 " + Boot.info().running + "）");
-        try { if (typeof Diag !== "undefined" && Diag.flush) { Diag.flush(); } } catch (e) {}
-        setTimeout(function () { try { location.reload(); } catch (e) {} }, 1000);
+        if (!v || applying) { return false; }
+        applying = true;
+        var t0 = now(), tries = 0, grace = opts.grace || 0;
+        function still() {
+            if (lastKey > t0 && now() - t0 > grace) { return false; }
+            try { return !opts.ok || !!opts.ok(); } catch (e) { return false; }
+        }
+        function stop(reason) {
+            applying = false;
+            report("update", why + "：" + reason + "，下好的 " + v + " 这次不换");
+            if (opts.gaveUp) { try { opts.gaveUp(reason); } catch (e) {} }
+        }
+        function online() {
+            if (!still()) { stop("等网络的时候观众开始用了（" + Math.round((now() - t0) / 1000) + " 秒）"); return; }
+            report("update", why + "：网络通了（" + ((now() - t0) / 1000).toFixed(1) + " 秒，问了 " + tries + " 次），重新加载页面，换上下好的 " +
+                   v + "（正在跑 " + Boot.info().running + "）");
+            try { if (typeof Diag !== "undefined" && Diag.flush) { Diag.flush(); } } catch (e) {}
+            setTimeout(function () {
+                if (!still()) { stop("重新加载之前观众开始用了"); return; }
+                try { location.reload(); } catch (e) { applying = false; }
+            }, 1000);
+        }
+        function probe() {
+            if (!still()) { stop("等网络的时候观众开始用了（" + Math.round((now() - t0) / 1000) + " 秒）"); return; }
+            tries++;
+            var x = new XMLHttpRequest(), settled = false;
+            function retry() {
+                if (settled) { return; }
+                settled = true;
+                if (now() - t0 >= PROBE_FOR) { stop(Math.round(PROBE_FOR / 1000) + " 秒里网络一直没通（问了 " + tries + " 次）"); return; }
+                setTimeout(probe, PROBE_EVERY);
+            }
+            x.onload = function () { if (settled) { return; } if (!x.status) { retry(); return; } settled = true; online(); };
+            x.onerror = retry;
+            x.ontimeout = retry;
+            try {
+                var u = manifestUrls()[0];
+                x.open("GET", u + (u.indexOf("?") < 0 ? "?" : "&") + "online=" + now(), true);
+                x.timeout = 4000;
+                x.send();
+            } catch (e) { retry(); }
+        }
+        probe();
         return true;
+    }
+    if (typeof document !== "undefined" && document.addEventListener) {
+        try { document.addEventListener("keydown", function () { lastKey = now(); }, true); } catch (e) {}
     }
 
     /* ---- schedule ---- */
@@ -369,7 +425,7 @@ var Update = (function () {
         /* A downloaded version waiting for a launch, and taking it into use
          * now (see RELOAD_AWAY). */
         pending: pending,
-        applyNow: applyNow,
+        applyWhenOnline: applyWhenOnline,
         RELOAD_AWAY: RELOAD_AWAY,
         enabled: enabled,
         setEnabled: function (on) {

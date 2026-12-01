@@ -192,6 +192,12 @@
         if (chargeOnly()) { report("player", "不算出事（充电专属）：" + text); return; }
         if (why) { troubleOrLogin(why, text); } else { trouble(text); }
     }
+    /* The player gave up because segment requests hung (player.js's watchdog:
+     * 「网络卡住，重载阶梯用尽」). Said as what it is: 11-30 a set whose CDN
+     * connections hung for minutes was told 「视频流被拒绝（403）——可能是临时
+     * 限流」 — the 403 was the last-resort durl's, refused on that set every time. */
+    var NET_STUCK = "网络一直不顺，视频数据下不来——检查一下电视的网络，或者过一会儿再试";
+    function netStuck(data) { return /^网络卡住/.test(String(data || "")); }
 
     /* Errors used to be terminal: the only escape from "加载失败" was to switch
      * tab and come back. */
@@ -2488,12 +2494,31 @@
     var hiddenAt = 0, lastBeat = 0, lastWake = 0;
     /* A wake that arrived while a video was playing, waiting for the end of it. */
     var pendingWake = false;
-    /* A downloaded version that a wake found waiting (update.js 「applyNow」):
-     * the screen it would have redrawn was busy, so it goes in at the end of
-     * the video, the same moment the owed refresh would have been paid. */
+    /* A downloaded version that a wake found waiting (update.js
+     * 「applyWhenOnline」): the screen it would have redrawn was busy, or the
+     * viewer had started using it before the network was back, so it goes in
+     * at the end of a video — the moment the owed refresh would be paid. */
     var owedUpdate = false;
     function updateWaiting(awayMs) {
         try { return awayMs >= Update.RELOAD_AWAY ? Update.pending() : ""; } catch (e) { return ""; }
+    }
+    /* The screens a reload would take from the viewer (wokeUp's rule). */
+    function keepScreen() {
+        var s = state.screen;
+        return s === "login" || s === "accounts" || s === "search" || s === "mine";
+    }
+    /* Once the network answers, and only while nothing is playing on a screen
+     * that is not the viewer's to lose; otherwise owed to the next video's
+     * end. `grace`: keys pressed this soon after do not count (the end of a
+     * video: the network is there, the reload follows within two seconds). */
+    function takeUpdate(why, grace) {
+        try {
+            Update.applyWhenOnline(why, {
+                grace: grace || 0,
+                ok: function () { return !playing && !pendingNext && !liveRoom && !keepScreen(); },
+                gaveUp: function () { owedUpdate = true; }
+            });
+        } catch (e) {}
     }
 
     /* Everything a fresh arrival at the home screen means. Two callers: the wake
@@ -2532,12 +2557,11 @@
         /* The version that waited goes in on the way back to a feed, and only
          * then: 搜索 and 我的 are not ours to replace (below), and a viewer on
          * the way to an UP 主页 (`continuing`) is not going back to anything.
-         * Either keeps it owed for the next video's end. */
-        if (owedUpdate && !continuing && state.screen !== "search" && state.screen !== "mine") {
+         * Either keeps it owed for the next video's end. The refresh below
+         * still happens: the reload follows once the network has answered. */
+        if (owedUpdate && !continuing && !keepScreen()) {
             owedUpdate = false;
-            try {
-                if (Update.applyNow("退出播放，挂起前下好的版本这时换上")) { pendingWake = false; return true; }
-            } catch (e) {}
+            takeUpdate("退出播放，挂起前下好的版本这时换上", 3000);
         }
         if (!pendingWake) { return false; }
         pendingWake = false;
@@ -2559,8 +2583,9 @@
         lastWake = now;
         report("lifecycle", why + "，离开了 " + Math.round(awayMs / 1000) + " 秒");
         try { Update.wake(); } catch (e) {}   /* waits out playback by itself */
-        /* A version downloaded before the set slept: wherever this wake would
-         * redraw the home screen, the reload into it does that instead. */
+        /* A version downloaded before the set slept: wherever this wake
+         * redraws the home screen, a reload into it follows once the network
+         * answers. */
         var newer = updateWaiting(awayMs);
         if (newer && (playing || pendingNext || liveRoom)) { owedUpdate = true; }
 
@@ -2621,10 +2646,10 @@
             return;
         }
 
-        if (newer) {
-            try { if (Update.applyNow("醒来（离开了 " + Math.round(awayMs / 60000) + " 分钟）")) { return; } } catch (e) {}
-        }
         freshHome();
+        /* The refresh goes ahead either way: the network may be 6–20 s away,
+         * and a viewer who starts browsing before then keeps the fresh feed. */
+        if (newer) { takeUpdate("醒来（离开了 " + Math.round(awayMs / 60000) + " 分钟）", 0); }
     }
 
     /* No key press can produce a suspend/resume cycle, so the selftest reaches
@@ -4764,21 +4789,40 @@
             var took = new Date().getTime() - t0;
             if (took >= 8000) { report("player", "强令牌花了 " + took + "ms 才有结果 " + bvid); }
         }
-        if (epId) {
-            API.playurlPgcStrong(epId, cid, qn,
-                function (d) { end(); onOk(d); },
-                function (why) { end(); onFail(why); });
-            return;
+        /* Not reaching the app endpoint at all is asked once more, two seconds
+         * on — the same rule as the first playurl (7680). 11-30, S2BW-RG2V:
+         * the mint hung twenty seconds (HTTP 0), the video exited on the
+         * durl's 403, and the next video's mint four minutes later answered
+         * in 382 ms. A refusal (a code) is an answer and is not repeated. */
+        var retried = false;
+        function failed(why) {
+            if (!retried && /^(HTTP 0|network error|timeout)$/.test(String(why)) && playing && playing.cid === cid) {
+                retried = true;
+                report("player", "强令牌没连上（" + why + "，" + (new Date().getTime() - t0) + "ms），2 秒后再铸一次 " + bvid);
+                setTimeout(function () {
+                    if (!playing || playing.cid !== cid) { end(); onFail(why); return; }
+                    attempt();
+                }, 2000);
+                return;
+            }
+            end();
+            onFail(why);
         }
-        API.playurlDashStrong(aid, cid, qn,
-            function (d) { end(); onOk(d); },
-            function (why) {
-                end();
-                /* 87007 is 充电专属 (10-20, BV19GM36GEno: is_upower_exclusive). */
-                if (/code 87007\b/.test(String(why)) && playing && playing.cid === cid) { playing.upowerOnly = true; }
-                onFail(why);
-            },
-            Player.badFilesFor(cid), webDash || null);
+        function attempt() {
+            if (epId) {
+                API.playurlPgcStrong(epId, cid, qn, function (d) { end(); onOk(d); }, failed);
+                return;
+            }
+            API.playurlDashStrong(aid, cid, qn,
+                function (d) { end(); onOk(d); },
+                function (why) {
+                    /* 87007 is 充电专属 (10-20, BV19GM36GEno: is_upower_exclusive). */
+                    if (/code 87007\b/.test(String(why)) && playing && playing.cid === cid) { playing.upowerOnly = true; }
+                    failed(why);
+                },
+                Player.badFilesFor(cid), webDash || null);
+        }
+        attempt();
     }
 
     /* Why a video would not play, when bilibili has said so in a form a viewer
@@ -9108,7 +9152,7 @@
                     return;
                 }
                 report("player", "原地重启后仍然出错，退出：" + data);
-                playTrouble("播放错误：" + data);
+                playTrouble(netStuck(data) ? NET_STUCK : "播放错误：" + data, netStuck(data) ? "网络卡住，原地重启后仍然出错" : undefined);
                 failOut();
                 return;
             }
@@ -9238,11 +9282,18 @@
              * PLAYER_ERROR_CONNECTION_FAILED" sends the viewer looking for a
              * network problem that is not there. */
             var refused = playing.refused || String(data).indexOf("403") >= 0;
+            /* DASH died of hung requests: the network, whatever the durl answered. */
+            var stuck = netStuck(playing.dashWhy) || netStuck(data);
             /* The viewer gets a toast; the log used to get nothing — an exit
              * that cannot be found afterwards reads as a hang that never
              * ended. */
-            report("player", "所有路都试过，有声退出（" +
+            report("player", "所有路都试过，有声退出（" + (stuck ? "DASH 网络卡住；渐进式 " : "") +
                    (refused ? "403 被拒" : String(data)) + "）");
+            if (stuck) {
+                playTrouble(NET_STUCK, "网络卡住，渐进式 " + (refused ? "403" : data));
+                failOut();
+                return;
+            }
             /* Without an account there is no strong token (it needs access_key),
              * and that is the one thing that gets a refused stream through.
              * 10-23/24: two sets on no account, refused on most videos, told

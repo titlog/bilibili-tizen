@@ -298,13 +298,22 @@ var Player = (function () {
             emit("ended");
             return;
         }
+        /* Requests out and nothing back for ten seconds: the wire (or the CDN
+         * edge) is holding them open, not the decoder refusing a file. 11-30,
+         * S2BW-RG2V (UK, Tizen 5.0): the probe said 「十秒无响应」 at every
+         * rescue — at the stalled offset and at byte zero alike — and the
+         * ladder, reading each as a parse failure, excised four healthy files
+         * 「在同一处反复解析失败」, ran out, and the exit said 403 (the durl's, a
+         * web token this set always gets refused) for what was the network. */
+        var inFlight = segStarted > segFinished;
+        var hang = !decoderStuck && inFlight && (!segLastFinish || now - segLastFinish >= 10000);
         log("卡住 " + Math.round(need / 1000) + " 秒无错误也无进展，" +
-            (decoderStuck ? "数据在缓冲区里而首帧出不来，是解码卡住" : "当作断连") + "，走重载阶梯" +
+            (decoderStuck ? "数据在缓冲区里而首帧出不来，是解码卡住" : hang ? "分段请求吊着没回（网络或 CDN）" : "当作断连") + "，走重载阶梯" +
             "（t=" + (v.currentTime || 0).toFixed(1) + "s" +
             " readyState=" + v.readyState +
             " 缓冲区间=" + bufferedRanges(v) + "）");
-        if (!recoverFromDecodeFailure("卡死无进展")) {
-            emit("error", "卡死无进展，重载阶梯用尽");
+        if (!recoverFromDecodeFailure("卡死无进展", hang)) {
+            emit("error", hang && incidentHangs >= 2 ? "网络卡住（分段请求吊着没回），重载阶梯用尽" : "卡死无进展，重载阶梯用尽");
         }
     }
 
@@ -719,6 +728,7 @@ var Player = (function () {
             if (decodeRecoveries && lastDecodeFailAt &&
                     new Date().getTime() - lastDecodeFailAt > 60000) {
                 decodeRecoveries = 0;
+                incidentHangs = 0;
             }
             /* Sixty seconds of real playback after an incident proves the
              * family that survived it. Keyed on its own marker rather than on
@@ -978,6 +988,7 @@ var Player = (function () {
          * budget would already be spent before it started. */
         lastDash = null;
         decodeRecoveries = 0;
+        incidentHangs = 0;
         incidentAt = 0;
         lastDecodeFailAt = 0;
         lastDecodeHandled = false;
@@ -1599,6 +1610,7 @@ var Player = (function () {
      * had resolved. `isTypeSupported` said yes to that stream. */
     var lastDash = null;      /* {dash, startMs, family} */
     var decodeRecoveries = 0; /* per video; reset() clears it */
+    var incidentHangs = 0;    /* of those, watchdog stalls with requests hanging; cleared with it */
     /* Any rescue, whichever ladder ran it — the clock the lesson is measured
      * from. */
     var incidentAt = 0;
@@ -2254,7 +2266,11 @@ var Player = (function () {
      * H.265 needs 502, so the "fix" tripled the bytes on a link that was being
      * throttled precisely for asking too much — then lasted 25 seconds where
      * H.265 had managed 32. Bytes are the one thing this set cannot spare. */
-    function recoverFromDecodeFailure(why) {
+    /* `hang`: the watchdog found segment requests out and nothing back (see
+     * watchdogTick). The rungs still run — another mirror, another family's
+     * file, a lighter tier all help a slow or cold edge — but the per-file
+     * excision does not: a file nobody received is no evidence against it. */
+    function recoverFromDecodeFailure(why, hang) {
         if (!lastDash) { return false; }
 
         /* One failure, announced twice. The media element raises `error 3` and
@@ -2319,6 +2335,8 @@ var Player = (function () {
         var skippedReload = false;
         decodeRecoveries++;
         lastDecodeHandled = true;
+        if (hang) { incidentHangs++; }
+        var what = hang ? "网络卡住（分段请求吊着没回）" : "解码失败（" + why + "）";
 
         if (decodeRecoveries === 1) {
             /* Once per incident, not per rung: if the rotated-to host also fails
@@ -2339,7 +2357,7 @@ var Player = (function () {
                 decodeRecoveries = 2;
                 skippedReload = true;
             } else {
-                log("解码失败（" + why + "），从 " + at + "s 用 " + lastDash.family +
+                log(what + "，从 " + at + "s 用 " + lastDash.family +
                     " 原样重载一次" + (lead ? "，镜像改从 " + lead + " 出发" : ""));
                 playDashWithShaka(lastDash.dash, from, true, lastDash.family, lastDash.capId);
                 return true;
@@ -2362,7 +2380,7 @@ var Player = (function () {
          * same family are different files and stay reachable. Bounded the way
          * the 403 blacklist is — a file is learned once, so N poisoned files
          * cost at most N rebuilds. */
-        if (lastSegReq && lastSegReq.uri) {
+        if (lastSegReq && lastSegReq.uri && !hang) {
             var badTok2 = fileTokenOf(lastSegReq.uri);
             /* Video only — see isVideoToken for what taking the audio token
              * cost the first evening this rung existed. */
@@ -2370,7 +2388,7 @@ var Player = (function () {
                 isVideoToken(lastDash.dash, badTok2)) {
                 badFiles[badTok2] = new Date().getTime();
                 stashLesson(null);
-                log("解码失败（" + why + "），文件 " + badTok2 +
+                log(what + "，文件 " + badTok2 +
                     " 在同一处反复解析失败，剔出清单，从 " + at + "s 重建");
                 playDashWithShaka(lastDash.dash, from, true, lastDash.family,
                                   lastDash.capId);
@@ -2390,7 +2408,7 @@ var Player = (function () {
              * reload ran and did not help, or it was skipped as futile. A line
              * claiming a reload that never happened is the kind of small lie
              * that costs an hour when the log is read months later. */
-            log("解码失败（" + why + "），" + (skippedReload ? "没有镜像可换" : "同族重载没解决") +
+            log(what + "，" + (skippedReload ? "没有镜像可换" : "同族重载没解决") +
                 "，从 " + at + "s 退回 avc1");
             playDashWithShaka(lastDash.dash, from, true, "avc1", lastDash.capId);
             return true;
@@ -2404,7 +2422,7 @@ var Player = (function () {
              * itself keeps its banned files now, and judging the rung on it
              * picked a family whose only file was the one just refused. */
             if (tryAv01Manifest(withoutBadFiles(lastDash.dash), lastDash.capId)) {
-                log("解码失败（" + why + "），hev1/avc1 都没走通，从 " + at +
+                log(what + "，hev1/avc1 都没走通，从 " + at +
                     "s 换 AV1 的同画质（不同的文件，网页端就靠它）");
                 playDashWithShaka(lastDash.dash, from, true, "av01", lastDash.capId);
                 return true;
@@ -2437,12 +2455,12 @@ var Player = (function () {
         var capNow = lastDash.capId || tierBelow(usableNow, Settings.qnCap() + 1);
         var below = tierBelow(usableNow, capNow);
         if (below) {
-            log("解码失败（" + why + "），换编码也没走通，从 qn" + capNow +
+            log(what + "，换编码也没走通，从 qn" + capNow +
                 " 再压到 qn" + below + "，从 " + at + "s 再试");
             playDashWithShaka(lastDash.dash, from, true, null, below);
             return true;
         }
-        log("解码失败（" + why + "），已重载 " + decodeRecoveries + " 次仍然失败，交给上层");
+        log(what + "，已重载 " + decodeRecoveries + " 次仍然失败，交给上层");
         lastDecodeHandled = false;
         return false;
     }

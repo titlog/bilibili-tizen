@@ -3092,7 +3092,7 @@ var SelfTest = (function () {
     );
 
     /* --wakeupdate (12-01): a version downloaded before the set slept goes in
-     * when it wakes (update.js 「applyNow」) — at once on the home screen; at
+     * when it wakes (update.js 「applyWhenOnline」) — at once on the home screen; at
      * the end of the video when one was playing. Three loads of the page, the
      * thread carried by localStorage: the package downloads the first test
      * version and a wake on the home screen reloads into it; that one downloads
@@ -3104,7 +3104,7 @@ var SelfTest = (function () {
         var s = null;
         try { s = JSON.parse(localStorage.getItem(WK)); } catch (e) {}
         /* A run cut short leaves its state behind: ten minutes on, it is not this run's. */
-        return s && s.at && new Date().getTime() - s.at < 600000 ? s : {};
+        return s && s.at && new Date().getTime() - s.at < (s.phase === "real" ? 1800000 : 600000) ? s : {};
     }
     function wkSet(o) { o.at = new Date().getTime(); try { localStorage.setItem(WK, JSON.stringify(o)); } catch (e) {} }
     var wakeSteps = [
@@ -3174,6 +3174,48 @@ var SelfTest = (function () {
         }]
     ];
 
+    /* --wakereal (12-01): the same reload through a real wake rather than
+     * __stWake — the app sent to the background for over a minute and brought
+     * back (tizen run another app, then this one), or the set switched off and
+     * on with its remote. Holding the update host's answers while it comes back
+     * stands in for the network returning late, which applyWhenOnline waits
+     * out. The threshold is lowered to a minute for the run. On the UE65CU7090
+     * a remote power-off did not bring the app back: no line after it, and the
+     * next launch two hours on was a new process. */
+    var wakeRealSteps = [
+        ["首页加载出卡片", 500, function () {
+            return count("#feed-grid .card") > 1 ? null : WAIT;
+        }, 20000, "20 秒了首页还没有卡片"],
+        ["上一轮要换上的版本，这一轮在跑", 100, function () {
+            wk.st = wkState();
+            /* Selftest builds leave update.js unstarted; its lines are what this run is for. */
+            Update.init({ report: function (kind, text) { post(kind + ": " + text); }, firstDelay: 3600000 });
+            var running = Boot.info().running;
+            if (!wk.st.expect) { post("第一轮：跑的是 " + running); return null; }
+            try { localStorage.removeItem(WK); } catch (e) {}
+            post("第二轮（关电视再打开后重新加载的）：跑的是 " + running);
+            return running === wk.st.expect ? null : "要换上 " + wk.st.expect + "，跑的是 " + running;
+        }],
+        ["查更新，下载测试版本", 300, function () {
+            if (wk.st.expect) { return null; }
+            if (!wk.asked) { wk.asked = true; Update.check(function (r) { wk.result = r; }); }
+            if (wk.result === undefined) { return WAIT; }
+            wk.v = Update.pending();
+            post("检查：" + wk.result + " → 等着换上的 " + (wk.v || "（没有）"));
+            return wk.v ? null : "查完了 Update.pending() 还是空的";
+        }, 60000, "60 秒了检查还没有结果"],
+        ["切到后台或关电视一分多钟再回来 → 网络通了重新加载", 300, function () {
+            if (wk.st.expect) { return null; }
+            if (!wk.armed) {
+                wk.armed = true;
+                Update.RELOAD_AWAY = 60000;
+                wkSet({ phase: "real", expect: wk.v });
+                post("等着：把应用切到后台一分多钟再切回来，或者用遥控器关电视两分钟再打开、先别按键（门槛临时降到 1 分钟）；回来、网络通了应当重新加载、换上 " + wk.v);
+            }
+            return WAIT;
+        }, 900000, "15 分钟了页面没有重新加载"]
+    ];
+
     function run() {
         var i = 0, failures = 0;
         if (SELFTEST === "subtitles") { steps = controlSteps; window.__stNoHistory = true; }
@@ -3181,6 +3223,7 @@ var SelfTest = (function () {
         if (SELFTEST === "tokenswap") { steps = swapSteps; }
         if (SELFTEST === "diag") { steps = diagSteps; }
         if (SELFTEST === "wakeupdate") { steps = wakeSteps; }
+        if (SELFTEST === "wakereal") { steps = wakeRealSteps; }
         post("开始");
         function next() {
             if (i >= steps.length) {

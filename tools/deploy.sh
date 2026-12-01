@@ -29,6 +29,10 @@ SELFTEST=false
 # (selftest.js, 2026-12-01) — three loads of the page. Needs BILI_UPDATE_MANIFEST
 # pointing at a local host that serves two test versions in turn.
 [ "$1" = "--wakeupdate" ] && SELFTEST='"wakeupdate"'
+# --wakereal: the same through a real wake — when the collector says so, send
+# the app to the background for over a minute (tizen run another app) and bring
+# it back, or switch the set off and on with its remote.
+[ "$1" = "--wakereal" ] && SELFTEST='"wakereal"'
 # BILI_UPDATE_MANIFEST=http://<this machine>:<port>/manifest.json: where this
 # development build looks for updates (update.js honours it only when REPORT_TO
 # is set) — to test self-update on the set. Reset on exit like the rest.

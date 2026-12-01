@@ -58,6 +58,7 @@ zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
+BILI_UPDATE_MANIFEST=… zsh tools/deploy.sh --wakereal  # 同上走真的挂起：查到测试版本后切到别的应用一分多钟再切回来，网络通了应当重新加载
 node tools/diag-logs.mjs        # 读别人电视传上来的诊断日志（--device 编号 / <id>）
 zsh tools/release.sh            # 给陌生人的发布包 → dist/
 ```
@@ -70,8 +71,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   `BILI_PROFILE="<名字>"`。→ `docs/部署与发布.md`
 - `deploy.sh` 把开发机地址写进 `config.js` 的 `REPORT_TO`、按需写 `SELFTEST`，打完包、任何退出都改回去 ——
   **地址和 `SELFTEST=true` 都不能进提交**。换了网络要重新部署，否则电视往旧地址报。
-- **测试构建不能留在电视上**：`--subtitles` / `--selftest` / `--tokenswap` / `--dmperf` / `--diag` / `--wakeupdate` 跑完马上 `zsh tools/deploy.sh` 装回正常构建
-  （`--wakeupdate` 之后电视上跑着测试版本的更新包，装回的正常构建版本号要比测试版本高，否则 boot.js 接着跑那份测试包）。
+- **测试构建不能留在电视上**：`--subtitles` / `--selftest` / `--tokenswap` / `--dmperf` / `--diag` / `--wakeupdate` / `--wakereal` 跑完马上 `zsh tools/deploy.sh` 装回正常构建
+  （`--wakeupdate`、`--wakereal` 之后电视上跑着测试版本的更新包，装回的正常构建版本号要比测试版本高，否则 boot.js 接着跑那份测试包）。
 - 应用编号 `BiliTvApp0.Bilibili`；签名档 / 证书目录叫 `BiliSpike` 是证书的名字，和编号无关。
 - 分发证书大约 **2027-08 过期**，重签：`node tools/samsung-cert.mjs`。这一代电视必须用三星签发的
   分发证书，Tizen 自带的一律 `Invalid certificate chain`。证书、密码都在仓库外。→ `docs/部署与发布.md`
@@ -83,8 +84,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
    `git add update && git commit -m "更新包 x.y.z" && git tag vx.y.z && git push origin master vx.y.z`
    —— tag 要一起推：manifest 从 master 取，bundle 从 tag 取。
 3. `zsh tools/release.sh` 出 wgt，`gh release create`，说明中英双份（照前几版的格式）。
-4. 装着 1.2.0 以后版本的电视会自己更新：下次打开生效，**睡了半小时以上醒来、停在首页或退出播放回到网格时当场重新加载换上**（1.6.3 起，`Update.applyNow`，
-   扫码页、账号页、搜索、「我的」不换；挂起 23 小时醒来还跑旧版的那台见 `docs/自动更新.md`「醒来时换上」）。用更新包启动、两秒内出了 js 错误或屏幕是空的，下次就退回安装包、那一版标坏；
+4. 装着 1.2.0 以后版本的电视会自己更新：下次打开生效，**睡了半小时以上醒来、停在首页或退出播放回到网格时，网络通了就重新加载换上**（1.6.3 起；1.6.4 起先等网络，`Update.applyWhenOnline`，
+   40 秒没网或者等的时候观众按了键就这次不换、退出下一个视频再换；扫码页、账号页、搜索、「我的」不换；挂起 23 小时醒来还跑旧版的那台见 `docs/自动更新.md`「醒来时换上」）。用更新包启动、两秒内出了 js 错误或屏幕是空的，下次就退回安装包、那一版标坏；
    没出错就没了的（开机时被打断之类，11-07、11-14 各有一台因此丢了 1.4.14）再给一次，**连着两次**才标坏 —— 这条在 boot.js 里，
    只随安装包走，1.5.1 以前装的电视还是一次就标坏。**两秒的检查之前就被藏到后台的，app.js 当场按那一刻判**（11-29，随更新包走，
    老安装包也管用：五台老安装包这样丢过版本，启动写了头几行就被藏起来、进程没了）。**发布包绝不能用 `SamsungBili` 签**（里面有账号邮箱、真名、DUID），
@@ -168,6 +169,7 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 - 强令牌（2026-10-20 起）：文件头**沿用 web 清单的分段索引**（同一路径即同一文件），不再现读；**播放中被拒不拆播放器**，
   后台铸好之后改写之后的分段请求、`retryStreaming`，换上后播放器的清单也换成强令牌那份；在用的文件对不全就整个重建一次；
   **任何视频被拒后 15 分钟内**，新视频开播直接铸强令牌。没 access_key 时不去换（当场换不了，退路是拆掉重建）。`--tokenswap` 测这条路。
+  **铸的时候没连上（HTTP 0 / network error / timeout）隔 2 秒再铸一次**，回了错误码的不再铸（12-01：一次吊了二十秒就退出，四分钟后再铸 382 ms）。
 - **没登录时 `ranking/v2`（排行、分区页签）会 -352**：认 buvid3 cookie，不认签名。回 -352 就改走 app 端排行（`rank/region`，
   认 1000 号段分区号和全站；四次里约有一次随机回空，空了再问一次；条目没有 bvid，`bvidOf()` 从 aid 算），两次都空再带 `buvid3` 问一次 web。→ `docs/平台坑.md`
 - **`view` 和 `wbi/view` 会一起 412**（同在 `api.bilibili.com` 的闸后面）：两个都被闸就问 app 端的 view（`app.bilibili.com/x/v2/view`，
@@ -208,6 +210,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 - **任何会启动新播放的入口，第一件事是拆掉旧的**（`Player.stop()`，世代计数器让旧回调闭嘴）；每个视频的状态在
   `play()` 顶部清，不在拆除时清；`lastKnownPosition` 不是「已经看到哪」，进度要相对 `playing.startMs`。
 - 两种卡顿要分开：通道空着（我们自己不要字节了 → 立刻重建）和请求吊着没回（连接或 CDN → 才轮到退避）。
+  **看门狗见请求吊着没回（有在飞的、10 秒没回来一个）照走重载阶梯，但不剔文件**；这样卡了两次以上、阶梯用尽，屏幕说「网络一直不顺」而不是渐进式的 403
+  （12-01：一台网络断流的电视被剔了四份好文件、退出说「临时限流」）。→ `docs/播放与CDN.md`「请求吊着没回」
 - **直播**走 Shaka + HLS-fMP4，音视频混在一路里（点播是分开的）。**MSE 解不了（`3016`、`data[0]=3`）是这一路流的事，不是整台电视的**
   （#7，10-24：Tizen 4.0 上编码串、尺寸都一样，一个直播间放得了、下一个解不了）：这个直播间先降一档还是 MSE（最多两次），哪档都不行才这个
   直播间改走 AVPlay；只有这次运行 MSE 还没放出过一个直播（Tizen 3.0 那样）才整次运行改走。整次运行在 AVPlay 上、AVPlay 放不了的直播间，
