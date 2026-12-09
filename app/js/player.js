@@ -246,6 +246,9 @@ var Player = (function () {
     function watchdogTick() {
         var now = new Date().getTime();
         if (mode !== "mse" || userPaused) { watchdogAt = now; return; }
+        /* netRescue is waiting for the network: the stall is known, and a
+         * rebuild now would only ask the same dead network again. */
+        if (netWait && netWait === mseGeneration) { watchdogAt = now; return; }
         var v = el("html5-video");
         var at = v.currentTime || 0;
         var end = at + bufferedAhead(v);   /* the buffered edge ahead of the playhead */
@@ -307,6 +310,18 @@ var Player = (function () {
          * web token this set always gets refused) for what was the network. */
         var inFlight = segStarted > segFinished;
         var hang = !decoderStuck && inFlight && (!segLastFinish || now - segLastFinish >= 10000);
+        /* Nothing asked for, nothing in flight, and the video's own segment
+         * index has nothing past the playhead while the video says it runs on:
+         * bilibili's file stops here. 12-02, 7ckfdszb (CA), BV1KCfrB3EDo: 1901 s
+         * declared, every video file — hev1, avc1, av01, qn80 down to qn16 —
+         * indexed to 316.5 s (its sidx, read from here: 63 segments, 316.5 s;
+         * the audio runs the full 1900.8 s). Read as a dead link, the ladder
+         * rebuilt at 316.1 s seven times, the in-place restart seven more, and
+         * the durl's 403 made the exit 「视频流被拒绝（403）——可能是临时限流」. */
+        if (!decoderStuck && !inFlight && firstFrame && mode === "mse") {
+            var cut = videoIndexEnd(at);
+            if (cut && isFinite(dur) && dur - cut > 10) { shortVideo(cut, dur, at); return; }
+        }
         log("卡住 " + Math.round(need / 1000) + " 秒无错误也无进展，" +
             (decoderStuck ? "数据在缓冲区里而首帧出不来，是解码卡住" : hang ? "分段请求吊着没回（网络或 CDN）" : "当作断连") + "，走重载阶梯" +
             "（t=" + (v.currentTime || 0).toFixed(1) + "s" +
@@ -328,6 +343,53 @@ var Player = (function () {
      * One small range of the representation that is stalling, asked plainly.
      * 128KB, once per rescue — next to the segment traffic it interrupts, it
      * is noise, and the rate limiter is watched closely enough elsewhere. */
+    /* Where the segment index of the video stream now playing ends, when it has
+     * nothing past `at` (+1 s) and its last segment ends within 3 s of `at`;
+     * 0 when it runs on or cannot be read (Shaka's manifest, variant and
+     * SegmentIndex find/get/getEndTime are exported names in the compiled
+     * build). */
+    function videoIndexEnd(at) {
+        if (!shakaPlayer) { return 0; }
+        try {
+            var tracks = shakaPlayer.getVariantTracks() || [], vid = null, i;
+            for (i = 0; i < tracks.length; i++) { if (tracks[i].active) { vid = tracks[i].videoId; break; } }
+            if (vid === null || vid === undefined) { return 0; }
+            var vars = (shakaPlayer.getManifest() || {}).variants || [], idx = null;
+            for (i = 0; i < vars.length; i++) {
+                if (vars[i].video && vars[i].video.id === vid) { idx = vars[i].video.segmentIndex; break; }
+            }
+            if (!idx || typeof idx.find !== "function" || idx.find(at + 1) !== null) { return 0; }
+            var pos = idx.find(Math.max(0, at - 0.5));
+            var ref = pos !== null && pos !== undefined ? idx.get(pos) : null;
+            var end = ref && ref.getEndTime ? ref.getEndTime() : 0;
+            return end > 0 && end - at < 3 ? end : 0;
+        } catch (e) { return 0; }
+    }
+    function clock(sec) {
+        var s = Math.floor(sec || 0), m = Math.floor(s / 60);
+        s = s % 60;
+        if (m < 60) { return m + ":" + ("0" + s).slice(-2); }
+        return Math.floor(m / 60) + ":" + ("0" + (m % 60)).slice(-2) + ":" + ("0" + s).slice(-2);
+    }
+    /* The video index stops early (watchdogTick). One other file first —
+     * avc1, a different transcode — in case only this one is short; the same
+     * again, or nothing to switch to, and the exit says where the picture
+     * ends: no ladder, no restart, no durl (app.js). */
+    var shortTried = "";   /* the family that was short this video; reset() clears it */
+    function shortVideo(cut, dur, at) {
+        var fam = (lastDash && lastDash.family) || "?";
+        var line = "视频这一路（" + fam + "）的分段索引只到 " + cut.toFixed(1) + "s（" + clock(cut) + "），标的时长 " +
+                   dur.toFixed(1) + "s（" + clock(dur) + "），播放头停在 " + at.toFixed(1) + "s、没有在取的分段";
+        if (!shortTried && lastDash && fam !== "avc1") {
+            shortTried = fam;
+            log(line + " —— 换 avc1（另一份文件）看看是不是只有这一份短");
+            playDashWithShaka(lastDash.dash, Math.round(at * 1000), true, "avc1", lastDash.capId);
+            return;
+        }
+        log(line + (shortTried ? "（" + shortTried + " 也一样）" : "") + " —— B 站那边的文件就到这儿，不再重建");
+        emit("error", "画面只到 " + clock(cut) + "（标的时长 " + clock(dur) + "）");
+    }
+
     function probeStalledStream() {
         if (!lastDash) { return; }
         var reps = (lastDash.dash && lastDash.dash.video) || [];
@@ -730,6 +792,9 @@ var Player = (function () {
                 decodeRecoveries = 0;
                 incidentHangs = 0;
             }
+            /* The same for netRescue's waits, from the last one's start and
+             * never during one. */
+            if (netWaits && !netWait && new Date().getTime() - netWaitAt > 60000) { netWaits = 0; }
             /* Sixty seconds of real playback after an incident proves the
              * family that survived it. Keyed on its own marker rather than on
              * the decode budget: the incident that made this feature worth
@@ -989,6 +1054,9 @@ var Player = (function () {
         lastDash = null;
         decodeRecoveries = 0;
         incidentHangs = 0;
+        netWait = 0;
+        netWaits = 0;
+        shortTried = "";
         incidentAt = 0;
         lastDecodeFailAt = 0;
         lastDecodeHandled = false;
@@ -1191,6 +1259,29 @@ var Player = (function () {
                 emit("error", "清单已过期");
                 return;
             }
+            /* A request that got no answer at all, given up on by Shaka: not a
+             * refusal, whatever the ladder below would make of it (netRescue).
+             * The recoverable ones are left to Shaka's own retry, as before. */
+            if (netFailure(err) && err.severity === 2 && lastDash) {
+                if (netWait && netWait === mseGeneration) { log("等网络期间又来一个 " + netWhat(err) + "，先不动"); return; }
+                netRescue(err, "播放中", function () {
+                    log("网络回来了，接着取流（原来的编码、画质、位置）");
+                    try { player.retryStreaming(); } catch (e2) {}
+                }, function () {
+                    lastCriticalAt = new Date().getTime();
+                    if (criticalRetries < 1) {
+                        criticalRetries++;
+                        log("先试一次重取");
+                        try { player.retryStreaming(); } catch (e3) {}
+                        return;
+                    }
+                    var label = "网络卡住（视频服务器连不上：" + netWhat(err) + "）";
+                    if (!recoverFromDecodeFailure(netWhat(err), label)) {
+                        emit("error", label + "，重载阶梯用尽");
+                    }
+                });
+                return;
+            }
             /* B: the first web-token 403 with a picture up swaps the token in
              * place; nothing is blacklisted, because neither the host nor the
              * file was at fault. While the mint is out, further 403s are the
@@ -1248,7 +1339,10 @@ var Player = (function () {
                     audioRotated[aTok] = true;
                     var aLead = rotateMirrors(lastDash.dash);
                     var fromA = (haveTime ? lastTime : (lastDash.startMs || 0));
-                    log("音轨 " + aTok + " 被 403，换镜像" +
+                    /* Named as what came back: 12-04 a 1002 (no answer at all)
+                     * was logged here as 「被 403」 — netRescue takes those now,
+                     * but a 404 or a 5xx still passes this way. */
+                    log("音轨 " + aTok + " " + (err.code === 1001 && err.data ? "被拒（HTTP " + err.data[1] + "）" : "出错（code=" + err.code + "）") + "，换镜像" +
                         (aLead ? "（改从 " + aLead + " 出发）" : "") +
                         "，从 " + Math.round(fromA / 1000) + "s 原地重建");
                     emit("status", "网络不顺，正在自动重试…");
@@ -2266,10 +2360,114 @@ var Player = (function () {
      * H.265 needs 502, so the "fix" tripled the bytes on a link that was being
      * throttled precisely for asking too much — then lasted 25 seconds where
      * H.265 had managed 32. Bytes are the one thing this set cannot spare. */
+    /* ---- a request that got no answer at all (12-09) ----
+     *
+     * Shaka's 1002 (HTTP_ERROR: the connection failed or was cut — data[1] is
+     * the XHR's own error, there is no status) and 1003 (TIMEOUT) are not
+     * refusals; a refusal is 1001 with the status in data[1]. 12-04, 2reyf972
+     * (AU, Tizen 10): the set's network went at 01:12:14 (the progress report
+     * HTTP 0), Shaka gave up on a video segment three seconds later, and the
+     * critical-error rungs read the rest as refusals — 「音轨 … 被 403，换镜像」,
+     * then 「加载连续被拒（code=1002）」 down av01 → qn64 → qn32 → qn16 in ten
+     * seconds, the in-place restart did it all again, the durl over AVPlay
+     * spent ninety seconds on CONNECTION_FAILED, and the exit said
+     * 「播放错误：PLAYER_ERROR_CONNECTION_FAILED」. hfydwkys the same.
+     *
+     * So first the one question that separates the two: can this set reach
+     * bilibili at all (API.reachable — one small anonymous request)?
+     *   - No: the television is offline. Changing family, tier or mirror asks a
+     *     different file of the same dead network; wait for it instead, asking
+     *     every NET_POLL, at least NET_WAIT and for as long as the buffer still
+     *     plays — then carry on exactly where it was (`back`). Not back: the
+     *     exit says 「网络卡住（电视连不上网…）」, which app.js shows as
+     *     NET_STUCK and takes as final (no restart, no durl).
+     *   - Yes: the internet is there and this CDN host is not — the 1.6.4 hang
+     *     path: the ladder (another mirror first), no file excised, the
+     *     exhausted ladder named 网络卡住. */
+    function netFailure(err) {
+        return !!err && err.category === 1 && (err.code === 1002 || err.code === 1003);
+    }
+    function netWhat(err) {
+        return err.code === 1003 ? "请求超时（code=1003）" : "连接断了、没有 HTTP 状态（code=1002）";
+    }
+    var NET_WAIT = 40000, NET_POLL = 3000, NET_WAIT_MAX = 180000, NET_WAITS = 3;
+    var netWait = 0;     /* the mseGeneration a wait belongs to; the watchdog stands down meanwhile */
+    var netWaits = 0;    /* waits this incident; refilled by a minute of playback after the last */
+    var netWaitAt = 0;
+    function netRescue(err, where, back, online) {
+        var gen = mseGeneration, t0 = new Date().getTime();
+        var file = fileTokenOf(err.data && err.data[0]);
+        incidentAt = t0;
+        netWait = gen;
+        emit("status", "网络不顺，正在自动重试…");
+        log(where + "：" + (file ? "文件 " + file + " " : "") + netWhat(err) + "（" + hostOf(err.data && err.data[0]) +
+            "）—— 没被拒，是没连上；先问一下 B 站接口，看电视在不在线");
+        reach(function (up, how, ms) {
+            if (gen !== mseGeneration) { return; }
+            if (up) {
+                netWait = 0;
+                log("B 站接口答了（" + how + "，" + ms + "ms）：电视在线，是视频服务器这一路没连上 —— 照阶梯走（先换镜像），不剔文件");
+                online();
+                return;
+            }
+            if (netWaits >= NET_WAITS) {
+                netWait = 0;
+                log("B 站接口也没答（" + how + "），这个视频已经等过 " + netWaits + " 回网络，不再等");
+                emit("error", "网络卡住（电视连不上网：" + netWhat(err) + "，B 站接口也没答）");
+                return;
+            }
+            netWaits++;
+            netWaitAt = t0;
+            log("B 站接口也没答（" + how + "）：电视这会儿连不上网 —— 等网络回来（至少 " + NET_WAIT / 1000 +
+                " 秒，画面还在走就接着等），不换编码、不压档、不换镜像");
+            var lastPos = -1, lastMove = t0, tries = 1;
+            poll();
+            function poll() {
+                setTimeout(function () {
+                    if (gen !== mseGeneration) { return; }
+                    var now = new Date().getTime();
+                    var pos = 0;
+                    try { pos = el("html5-video").currentTime || 0; } catch (e) {}
+                    /* Paused by the viewer counts as still watching: the
+                     * picture stopping is theirs, not the network's. */
+                    if (pos > lastPos + 0.3 || userPaused) { lastPos = Math.max(lastPos, pos); lastMove = now; }
+                    tries++;
+                    reach(function (up2) {
+                        if (gen !== mseGeneration) { return; }
+                        var secs = Math.round((new Date().getTime() - t0) / 1000);
+                        if (up2) {
+                            netWait = 0;
+                            log("网络回来了（等了 " + secs + " 秒，问了 " + tries + " 次）");
+                            back();
+                            return;
+                        }
+                        var t = new Date().getTime();
+                        if ((t - t0 >= NET_WAIT && t - lastMove >= 15000) || t - t0 >= NET_WAIT_MAX) {
+                            netWait = 0;
+                            log("等了 " + secs + " 秒（问了 " + tries + " 次）网络还是没回来，" +
+                                (t - lastMove >= 15000 ? "画面也停了" : "等够了") + "，交给上层");
+                            emit("error", "网络卡住（电视连不上网：" + netWhat(err) + "，等了 " + secs + " 秒没恢复）");
+                            return;
+                        }
+                        poll();
+                    });
+                }, NET_POLL);
+            }
+        });
+    }
+    /* API.reachable, or "up" where there is no API (the desktop harnesses that
+     * load player.js alone): the old ladder is the safe default. */
+    function reach(cb) {
+        if (typeof API === "undefined" || !API.reachable) { cb(true, "没有 API", 0); return; }
+        API.reachable(cb);
+    }
+
     /* `hang`: the watchdog found segment requests out and nothing back (see
      * watchdogTick). The rungs still run — another mirror, another family's
      * file, a lighter tier all help a slow or cold edge — but the per-file
-     * excision does not: a file nobody received is no evidence against it. */
+     * excision does not: a file nobody received is no evidence against it.
+     * A string is the same, with its own words for the log lines (netRescue:
+     * a request that got no answer while the internet was up). */
     function recoverFromDecodeFailure(why, hang) {
         if (!lastDash) { return false; }
 
@@ -2336,7 +2534,7 @@ var Player = (function () {
         decodeRecoveries++;
         lastDecodeHandled = true;
         if (hang) { incidentHangs++; }
-        var what = hang ? "网络卡住（分段请求吊着没回）" : "解码失败（" + why + "）";
+        var what = hang ? (typeof hang === "string" ? hang : "网络卡住（分段请求吊着没回）") : "解码失败（" + why + "）";
 
         if (decodeRecoveries === 1) {
             /* Once per incident, not per rung: if the rotated-to host also fails
@@ -2727,98 +2925,119 @@ var Player = (function () {
             /* 7000 is LOAD_INTERRUPTED, which is a newer load winning. */
             if (e && e.code === 7000) { return; }
 
-            /* A refusal from a host we only just blacklisted is worth one
-             * immediate rebuild — preferGoodHosts changes the lead. Keyed on
-             * *newly learned*, which is what bounds it: with N hosts this can
-             * fire N times and then never again, and a video refused on every
-             * host falls through to the family ladder below instead of
-             * rebuilding in a circle. Ahead of the 3-second retry on purpose:
-             * a fresh lead needs no cooldown. */
-            if (noteBadHost(e)) {
-                log("排头镜像 403 已拉黑，立即换镜像重建清单");
-                emit("status", "网络不顺，正在自动重试…");
-                incidentAt = new Date().getTime();
-                playDashWithShaka(dash, startMs, true, prefer, capId);
-                return;
-            }
-
-            /* A load 403 is a web-token refusal. When it comes from a host the
-             * lesson already lists as bad, the cooldown below is a 3 s wait for
-             * news that arrived hours ago: noteBadHost learned nothing (known
-             * host), so the immediate-rebuild path above was skipped, and the
-             * retry re-asks the same known-bad host. 2026-09-07 20:12: exactly
-             * this, 6 s instead of 2 s on a re-entry. */
-            var is403Load = !!(e && e.code === 1001 && e.data &&
-                               (e.data[1] === 403 || e.data[1] === 401));
-            var knownBadHost = is403Load && !!badHosts[hostOf(e.data[0])];
-            if (knownBadHost && !retriedLoad) {
-                log("403 来自教训里已知的坏主机 " + hostOf(e.data[0]) + "，跳过 3 秒冷却");
-            }
-
-            /* One more go, after a pause, when the failure was the network.
-             * Shaka's own retries all happen inside a few seconds; this CDN's
-             * refusals outlast that, and a second attempt half a minute later
-             * routinely succeeds where the first was turned away. */
-            if (e && e.category === 1 && !retriedLoad && !knownBadHost) {
-                retriedLoad = true;
-                log("首次加载被拒（" + describeShakaError(e) + "），3 秒后重来一次");
-                emit("status", "网络不顺，正在自动重试…");
-                setTimeout(function () {
-                    if (gen !== mseGeneration) { return; }
+            /* No answer at all (1002 / 1003) is asked about before any rung
+             * runs: offline, wait and load the same again; online, the rungs
+             * below with the network's words (netRescue). */
+            if (netFailure(e)) {
+                if (netWait && netWait === mseGeneration) { log("等网络期间加载又没连上，先不动"); return; }
+                netRescue(e, "加载", function () {
+                    log("网络回来了，按原样重新加载（编码、画质、位置照旧）");
                     playDashWithShaka(dash, startMs, true, prefer, capId);
-                }, 3000);
+                }, function () { loadLadder(true); });
                 return;
             }
+            loadLadder(false);
 
-            /* A load 403 is a web-token refusal — go straight to the app
-             * endpoint before switching families or dropping tiers, each of
-             * which is another burst of refused requests into the limiter that
-             * then throttles the strong token's own sidx reads. After the one
-             * cooldown retry above, this is the earliest honest point. */
-            if (offerStrongToken(is403Load)) { return; }
+            /* `net`: this failure got no answer while bilibili itself did —
+             * the host, not the file and not a refusal. */
+            function loadLadder(net) {
+                var failWord = net ? "没连上" : "被拒";
 
-            /* Anything that is not the network, on a stream this set said it
-             * could decode, is the set having been wrong — and a 401/403 counts
-             * too, despite being category 1: the CDN discriminates per *file*,
-             * a family's files can be refused on every host while another
-             * family's serve (both directions seen on 2026-08-03, one video
-             * each way), and once the host list is exhausted changing family
-             * is the only move that changes the file being asked for. */
-            if (usedFamily && usedFamily !== "avc1" &&
-                    (!e || e.category !== 1 ||
-                     (e.code === 1001 && e.data &&
-                      (e.data[1] === 403 || e.data[1] === 401)))) {
-                log("走 " + usedFamily + " 时失败（" + describeShakaError(e) + "），退回 avc1");
-                playDashWithShaka(dash, startMs, retriedLoad, "avc1", capId);
-                return;
-            }
-
-            /* Same tier, third file: the CDN treats each codec's file on its
-             * own terms, and av01 has been the healthy one while both others
-             * starved. Try it before surrendering resolution. */
-            if (usedFamily !== "av01" && !triedAv01) {
-                triedAv01 = true;
-                if (tryAv01Manifest(withoutBadFiles(dash), capId)) {
-                    log("加载连续被拒（" + describeShakaError(e) + "），换 AV1 的同画质再试");
-                    playDashWithShaka(dash, startMs, true, "av01", capId);
+                /* A refusal from a host we only just blacklisted is worth one
+                 * immediate rebuild — preferGoodHosts changes the lead. Keyed on
+                 * *newly learned*, which is what bounds it: with N hosts this can
+                 * fire N times and then never again, and a video refused on every
+                 * host falls through to the family ladder below instead of
+                 * rebuilding in a circle. Ahead of the 3-second retry on purpose:
+                 * a fresh lead needs no cooldown. */
+                if (noteBadHost(e)) {
+                    log("排头镜像 403 已拉黑，立即换镜像重建清单");
+                    emit("status", "网络不顺，正在自动重试…");
+                    incidentAt = new Date().getTime();
+                    playDashWithShaka(dash, startMs, true, prefer, capId);
                     return;
                 }
+
+                /* A load 403 is a web-token refusal. When it comes from a host the
+                 * lesson already lists as bad, the cooldown below is a 3 s wait for
+                 * news that arrived hours ago: noteBadHost learned nothing (known
+                 * host), so the immediate-rebuild path above was skipped, and the
+                 * retry re-asks the same known-bad host. 2026-09-07 20:12: exactly
+                 * this, 6 s instead of 2 s on a re-entry. */
+                var is403Load = !!(e && e.code === 1001 && e.data &&
+                                   (e.data[1] === 403 || e.data[1] === 401));
+                var knownBadHost = is403Load && !!badHosts[hostOf(e.data[0])];
+                if (knownBadHost && !retriedLoad) {
+                    log("403 来自教训里已知的坏主机 " + hostOf(e.data[0]) + "，跳过 3 秒冷却");
+                }
+
+                /* One more go, after a pause, when the failure was the network.
+                 * Shaka's own retries all happen inside a few seconds; this CDN's
+                 * refusals outlast that, and a second attempt half a minute later
+                 * routinely succeeds where the first was turned away. */
+                if (e && e.category === 1 && !retriedLoad && !knownBadHost) {
+                    retriedLoad = true;
+                    var lead0 = net ? rotateMirrors(dash) : "";
+                    log("首次加载" + failWord + "（" + describeShakaError(e) + "），3 秒后重来一次" + (lead0 ? "（镜像改从 " + lead0 + " 出发）" : ""));
+                    emit("status", "网络不顺，正在自动重试…");
+                    setTimeout(function () {
+                        if (gen !== mseGeneration) { return; }
+                        playDashWithShaka(dash, startMs, true, prefer, capId);
+                    }, 3000);
+                    return;
+                }
+
+                /* A load 403 is a web-token refusal — go straight to the app
+                 * endpoint before switching families or dropping tiers, each of
+                 * which is another burst of refused requests into the limiter that
+                 * then throttles the strong token's own sidx reads. After the one
+                 * cooldown retry above, this is the earliest honest point. */
+                if (offerStrongToken(is403Load)) { return; }
+
+                /* Anything that is not the network, on a stream this set said it
+                 * could decode, is the set having been wrong — and a 401/403 counts
+                 * too, despite being category 1: the CDN discriminates per *file*,
+                 * a family's files can be refused on every host while another
+                 * family's serve (both directions seen on 2026-08-03, one video
+                 * each way), and once the host list is exhausted changing family
+                 * is the only move that changes the file being asked for. */
+                if (usedFamily && usedFamily !== "avc1" &&
+                        (!e || e.category !== 1 ||
+                         (e.code === 1001 && e.data &&
+                          (e.data[1] === 403 || e.data[1] === 401)))) {
+                    log("走 " + usedFamily + " 时失败（" + describeShakaError(e) + "），退回 avc1");
+                    playDashWithShaka(dash, startMs, retriedLoad, "avc1", capId);
+                    return;
+                }
+
+                /* Same tier, third file: the CDN treats each codec's file on its
+                 * own terms, and av01 has been the healthy one while both others
+                 * starved. Try it before surrendering resolution. */
+                if (usedFamily !== "av01" && !triedAv01) {
+                    triedAv01 = true;
+                    if (tryAv01Manifest(withoutBadFiles(dash), capId)) {
+                        log("加载连续" + failWord + "（" + describeShakaError(e) + "），换 AV1 的同画质再试");
+                        playDashWithShaka(dash, startMs, true, "av01", capId);
+                        return;
+                    }
+                }
+                /* The top tier can be refused while lower tiers serve — the tiers
+                 * are different files, and a 403 on one says nothing about the
+                 * next. Keep stepping down for as long as there is a step: this is
+                 * the exit tonight's 有声退出 came out of, already capped at 720P and
+                 * refused there, with 480P serving all along. */
+                var usable2 = withoutBadFiles(dash);
+                var capNow2 = capId || tierBelow(usable2, Settings.qnCap() + 1);
+                var below2 = tierBelow(usable2, capNow2);
+                if (below2) {
+                    log("加载连续" + failWord + "（" + describeShakaError(e) + "），从 qn" + capNow2 +
+                        " 再压到 qn" + below2 + " 试一次");
+                    playDashWithShaka(dash, startMs, true, prefer, below2);
+                    return;
+                }
+                emit("error", net ? "网络卡住（视频服务器连不上：" + netWhat(e) + "），加载阶梯用尽"
+                                  : "shaka load 失败 " + describeShakaError(e));
             }
-            /* The top tier can be refused while lower tiers serve — the tiers
-             * are different files, and a 403 on one says nothing about the
-             * next. Keep stepping down for as long as there is a step: this is
-             * the exit tonight's 有声退出 came out of, already capped at 720P and
-             * refused there, with 480P serving all along. */
-            var usable2 = withoutBadFiles(dash);
-            var capNow2 = capId || tierBelow(usable2, Settings.qnCap() + 1);
-            var below2 = tierBelow(usable2, capNow2);
-            if (below2) {
-                log("加载连续被拒（" + describeShakaError(e) + "），从 qn" + capNow2 +
-                    " 再压到 qn" + below2 + " 试一次");
-                playDashWithShaka(dash, startMs, true, prefer, below2);
-                return;
-            }
-            emit("error", "shaka load 失败 " + describeShakaError(e));
         });
     }
 

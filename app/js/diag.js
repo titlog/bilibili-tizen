@@ -317,12 +317,20 @@ var Diag = (function () {
      * a day later, the same morning's 「没传上：连不上」 sitting above it in the
      * ring — and each one cost a read to find there was nothing in it. An
      * incident where bilibili alone was unreachable still goes up at once
-     * (the upload connects); so does anything else in the same reason. */
+     * (the upload connects); so does anything else in the same reason.
+     *
+     * The player's own words for the same thing count too (12-09): AVPlay's
+     * PLAYER_ERROR_CONNECTION_FAILED and the 「网络一直不顺」 exit. 12-02 and
+     * 12-04 two sets (hfydwkys, nxyjxqxh) sent 「补传：播放错误：…
+     * PLAYER_ERROR_CONNECTION_FAILED」 the morning after, each over a 「没传上：
+     * 连不上」 from the night before. On its own CONNECTION_FAILED can mean a
+     * refusal too — here the upload beside it could not connect either. */
+    var OFFLINE_PART = /HTTP 0\b|network error|timeout|PLAYER_ERROR_CONNECTION_FAILED|^网络一直不顺/;
     function offlineOnly(why, reason) {
         if (!/^(?:连不上|超时)$/.test(why)) { return false; }
         var parts = String(reason).replace(/^补传：/, "").split(" / ");
         for (var i = 0; i < parts.length; i++) {
-            if (!/HTTP 0\b|network error|timeout/.test(parts[i])) { return false; }
+            if (!OFFLINE_PART.test(parts[i])) { return false; }
         }
         return true;
     }

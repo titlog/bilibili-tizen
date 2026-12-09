@@ -420,10 +420,19 @@ var API = (function () {
      * codec is asked for — and the highest qn won: Shaka 4032, AVPlay no
      * picture, 「这个直播间现在放不了」 while H.264 超清 sat in the same answer.
      * The set is asked, as mpd.js asks it for video; an engine with nothing to
-     * ask (node) takes everything. Names it does not know pass. */
+     * ask (node) takes everything. Names it does not know pass.
+     *
+     * AV1 is asked with the string Shaka itself will ask (12-09): 12-03 a Tizen
+     * 5.5 (brfytnya, Chromium 69) answered yes to the short `av01.0.08M.08`,
+     * was handed the av1 room, and Shaka filtered it out with 4032 — it asks
+     * with what it builds from the init segment's av1C, and the rooms' av1C
+     * (read from here: profile 0, level 8, main tier, 8-bit 4:2:0, no colr)
+     * makes `av01.0.08M.08.0.110.01.01.01.0`, the string that set's log shows
+     * with its middle scrubbed. A set that still turns a room away with 4032
+     * learns it for the run (liveCodecRefused). */
     var liveCodecCache = {};
     function liveDecodable(name) {
-        var probe = name === "av1" ? ["av01.0.08M.08"]
+        var probe = name === "av1" ? ["av01.0.08M.08.0.110.01.01.01.0"]
                   : name === "hevc" ? ["hev1.1.6.L120.90", "hvc1.1.6.L120.90"] : null;
         if (!probe || typeof MediaSource === "undefined" || !MediaSource || !MediaSource.isTypeSupported) { return true; }
         if (liveCodecCache[name] === undefined) {
@@ -525,6 +534,73 @@ var API = (function () {
             }
             onOk(out);
         }, onFail);
+    }
+
+    /* 资讯 (1009) is the one zone nobody ranks. 12-09, from here: web
+     * ranking/v2 answers -400 for it (with the old-layout id 202 too, and
+     * ranking/region likewise) — every viewer who added the tab got
+     * 「加载失败：code -400」 and an upload (awmbjwwg, TW); the app's
+     * rank/region answers code 0 and empty, every time, for 1009 and 202. The
+     * zone page's own list (region/feed/rcmd?from_region=1009) answers only to
+     * a buvid3 *cookie* — not in the query — and this firmware drops the Cookie
+     * header. What does answer, anonymous, unsigned, no cookie: newlist_rank,
+     * the old 分区排行 — most played in a date range — for the old layout's
+     * leaf zones under 资讯 (热点 203, 环球 204, 社会 205, 综合 206; the parent 202
+     * answers zero results). The last three days of each, merged by plays.
+     * Nothing there: the app's region/dynamic for 202 (TV-appkey signed, the
+     * newest ten, code 0 with items from here) rather than an empty tab. */
+    var SUBZONE_HOT = { 1009: { old: 202, leaves: [203, 204, 205, 206] } };
+    function ymdOf(t) {
+        var d = new Date(t);
+        return d.getFullYear() + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2);
+    }
+    function subzoneHot(rid, onOk, onFail) {
+        var z = SUBZONE_HOT[rid], t = new Date().getTime();
+        var span = "&time_from=" + ymdOf(t - 2 * 86400000) + "&time_to=" + ymdOf(t);
+        var left = z.leaves.length, got = [], seen = {}, misses = [];
+        z.leaves.forEach(function (leaf) {
+            getJson(BASE + "/x/web-interface/newlist_rank?search_type=video&view_type=hot_rank&order=click&cate_id=" + leaf +
+                    "&page=1&pagesize=30" + span, function (d) {
+                var list = (d && d.result) || [];
+                for (var i = 0; i < list.length; i++) {
+                    var x = list[i];
+                    if (!x || !x.bvid || seen[x.bvid]) { continue; }
+                    seen[x.bvid] = true;
+                    var v = normalise({ bvid: x.bvid, aid: x.id, title: x.title, pic: x.pic, author: x.author, mid: x.mid,
+                                        duration: x.duration, play: Number(x.play) || 0, pubdate: x.senddate });
+                    v.plays = Number(x.play) || 0;
+                    got.push(v);
+                }
+                if (!list.length) { misses.push(leaf + " 空"); }
+                done();
+            }, function (why) { misses.push(leaf + " " + why); done(); }, true);
+        });
+        function done() {
+            if (--left) { return; }
+            got.sort(function (a, b) { return b.plays - a.plays; });
+            if (got.length) {
+                note("feed", "分区 " + rid + " 没有排行，改走旧分区 " + z.leaves.join("/") + " 近三天播放最多：" + got.length + " 条" +
+                     (misses.length ? "（" + misses.join("，") + "）" : ""));
+                onOk(got);
+                return;
+            }
+            var why = "近三天播放最多一条都没有（" + misses.join("，") + "）";
+            getJson("https://app.bilibili.com/x/v2/region/dynamic?" +
+                    Auth.signTv({ rid: z.old, pull: "true", platform: "android", mobi_app: "android", build: 7280300 }), function (d) {
+                var raw = (d && d.new) || [], out = [];
+                for (var i = 0; i < raw.length; i++) {
+                    var x = raw[i], aid = Number(x && x.param) || 0;
+                    if (!aid || x.goto !== "av" || !bvidOf(aid)) { continue; }
+                    out.push(normalise({ bvid: bvidOf(aid), aid: aid, title: x.title, pic: x.cover, author: x.name, mid: x.mid,
+                                         duration: x.duration, play: x.play, pubdate: x.pubdate }));
+                }
+                note("feed", "分区 " + rid + " " + why + "，改走 app 端分区最新：" + out.length + " 条");
+                if (out.length) { onOk(out); } else { onFail(why + "；app 端分区最新也是空的"); }
+            }, function (why2) {
+                note("feed", "分区 " + rid + " " + why + "，app 端分区最新也不行：" + why2);
+                onFail(why + "；app 端分区最新 " + why2);
+            }, true);
+        }
     }
 
     /* A buvid3 from the site's own fingerprint endpoint, once a run. It names
@@ -902,6 +978,7 @@ var API = (function () {
          * is asked once more. Empty twice, the web route once more with a buvid3,
          * and the note says whether that did anything. */
         ranking: function (rid, onOk, onFail) {
+            if (SUBZONE_HOT[rid]) { subzoneHot(rid, onOk, onFail); return; }
             var url = BASE + "/x/web-interface/ranking/v2?type=all&rid=" + (rid || 0);
             var where = rid ? "分区 " + rid + " 的排行" : "排行";
             if (rank352) { setTimeout(function () { refused("code -352 -352（自测）"); }, 0); }
@@ -1000,11 +1077,20 @@ var API = (function () {
             xhr.open("GET", url, true);
             if (!opts.bare) { applySession(xhr); }
             xhr.timeout = 20000;
+            /* One answer per request. A dropped connection reaches readyState
+             * 4 with status 0 (empty body: 「bad JSON」) *and* fires onerror,
+             * and every caller chains its next whoami probe off onFail — 12-05
+             * (8es2b2k4) the chain doubled at each step with the network gone.
+             * getJson has always guarded this; nav had its own handlers. */
+            var settled = false;
+            function fail(why) { if (!settled) { settled = true; onFail(why); } }
             xhr.onreadystatechange = function () {
-                if (xhr.readyState !== 4) { return; }
+                if (xhr.readyState !== 4 || settled) { return; }
+                if (!xhr.status) { fail("HTTP 0"); return; }
                 var j;
                 try { j = JSON.parse(xhr.responseText); }
-                catch (e) { onFail("bad JSON"); return; }
+                catch (e) { fail(xhr.status === 200 ? "bad JSON" : "HTTP " + xhr.status); return; }
+                settled = true;
                 /* code -101 is "not logged in", which is an answer, not a fault. */
                 var d = j.data || {};
                 onOk({
@@ -1024,9 +1110,37 @@ var API = (function () {
                     vipLabel: (((d.vip || {}).label) || {}).text || ""
                 });
             };
-            xhr.ontimeout = function () { onFail("timeout"); };
-            xhr.onerror = function () { onFail("network error"); };
+            xhr.ontimeout = function () { fail("timeout"); };
+            xhr.onerror = function () { fail("network error"); };
             xhr.send();
+        },
+
+        /* Whether this set can reach bilibili at all: one small anonymous
+         * request (nav, cache-busted, nothing attached), any HTTP answer counts.
+         * The player asks it when a request failed without an answer and app.js
+         * before minting a strong token again — 12-04/05 (2reyf972, 8es2b2k4):
+         * with the network gone, a refused-file ladder and a second twenty-second
+         * mint ran for nothing and said the wrong thing at the end.
+         * cb(up, how, ms). */
+        reachable: function (cb, timeoutMs) {
+            var t0 = new Date().getTime(), done = false, xhr;
+            function fin(up, how) {
+                if (done) { return; }
+                done = true;
+                cb(up, how, new Date().getTime() - t0);
+            }
+            try {
+                xhr = new XMLHttpRequest();
+                xhr.open("GET", BASE + "/x/web-interface/nav?_=" + t0, true);
+                xhr.timeout = timeoutMs || 4000;
+                xhr.onreadystatechange = function () {
+                    if (xhr.readyState !== 4) { return; }
+                    if (xhr.status) { fin(true, "HTTP " + xhr.status); } else { fin(false, "HTTP 0"); }
+                };
+                xhr.ontimeout = function () { fin(false, Math.round((timeoutMs || 4000) / 1000) + " 秒没回"); };
+                xhr.onerror = function () { fin(false, "连不上"); };
+                xhr.send();
+            } catch (e) { fin(false, "发不出去：" + (e && e.message)); }
         },
 
         /* Video posts from followed accounts. Login only — signed out this
@@ -1817,6 +1931,11 @@ var API = (function () {
          * read the failure text for it; one definition, so a change to the
          * text's shape has one place to break instead of three silent ones. */
         gone: function (why) { return String(why).indexOf("-404") >= 0; },
+
+        /* A live codec the engine said yes to and Shaka then filtered out
+         * (4032): not picked again this run, so the same room comes back on
+         * another codec over MSE instead of going to AVPlay (12-03, brfytnya). */
+        liveCodecRefused: function (name) { if (name) { liveCodecCache[name] = false; } },
 
         /* 12345 → "1.2万", the way every count in this file is written. */
         countText: count,

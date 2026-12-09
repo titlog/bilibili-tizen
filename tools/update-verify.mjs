@@ -299,6 +299,56 @@ next = await fire();
 ok(/^不用下载/.test(lastReport()) && next === E, "从后台回来的那次照查，之后 " + Math.round(next / MIN / 60) + " 小时");
 ok(!/titdev|githubusercontent|jsdelivr|清单来自/.test(S2.Update.status().lastResult), "设置页能读到的结果里没有下载地址：「" + S2.Update.status().lastResult + "」");
 
+/* 12-09: a video on for an hour — the manifest is asked anyway, a version it
+ * names waits for a pause or the end of the video, then downloads. */
+{
+  let on = "playing";
+  const asked = [];
+  const S3 = loadUpdate({ Date: function () { return { getTime: () => clock }; },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {}, XMLHttpRequest: FakeXhr });
+  S3.Boot.PUBKEY = testPub;
+  answer = (url) => {
+    asked.push(url);
+    if (/manifest\.json/.test(url)) { return { status: 200, body: Uint8Array.from(manifestBytes(payload, sign(test.privateKey, payload))).buffer }; }
+    if (/bundle-9\.0\.0/.test(url)) { return { status: 200, body: Uint8Array.from(bundleBytes).buffer }; }
+    return null;
+  };
+  S3.Update.init({ report: (k, t) => reports.push(t), busy: () => on });
+  let n = await fire();
+  ok(n === T.BUSY_RETRY && asked.length === 0, "开机一分钟时在放视频 → 十分钟后再看，什么都没问");
+  for (let i = 0; i < 5; i++) { n = await fire(); }
+  ok(n === T.BUSY_RETRY && asked.length === 0, "放了五十分钟 → 还没问");
+  n = await fire();
+  ok(asked.length === 1 && /manifest\.json/.test(asked[0]), "放满一小时 → 只问了清单");
+  ok(/^有新版本 9\.0\.0：正在放视频，等暂停或者放完再下载/.test(lastReport()) && n === T.OWED_EVERY,
+     "有新版本、还在放 → 不下载，两分钟后再看：「" + lastReport() + "」");
+  n = await fire();
+  ok(asked.length === 1 && n === T.OWED_EVERY, "还在放 → 还是不下");
+  on = "paused";
+  n = await fire();
+  ok(asked.some((u) => /bundle-9\.0\.0/.test(u)) && /^已下载 9\.0\.0/.test(lastReport()), "暂停了 → 下载、验过、存好：「" + lastReport() + "」");
+  ok(n === E, "之后照常六小时");
+}
+
+console.log("放着视频时查不查（12-09：2reyf972 连着放了三小时一次没查）");
+const D = (b, since, owed, at) => T.due(b, since, owed, at);
+let d = D("playing", 0, "", t0);
+ok(d.wait === T.BUSY_RETRY && d.busySince === t0, "刚开始放 → 十分钟后再看，记下从什么时候开始放的");
+d = D("playing", t0 - 30 * MIN, "", t0);
+ok(d.wait === T.BUSY_RETRY && d.busySince === t0 - 30 * MIN, "放了半小时 → 还等");
+d = D("paused", t0 - 30 * MIN, "", t0);
+ok(d.wait === T.BUSY_RETRY, "暂停着也算开着视频（和以前一样）");
+d = D("playing", t0 - T.BUSY_MAX, "", t0);
+ok(!d.wait && /视频开了 60 分钟还开着，先只查清单/.test(d.note), "放了一小时 → 照查（只查清单）");
+d = D("", t0 - 30 * MIN, "", t0);
+ok(!d.wait && d.busySince === 0, "没在放 → 照常，计时清零");
+d = D("playing", 0, "9.0.0", t0);
+ok(d.wait === T.OWED_EVERY, "清单说有新版本、还在放 → 两分钟后再看，不下载");
+d = D("paused", 0, "9.0.0", t0);
+ok(!d.wait, "欠着的版本，暂停了 → 现在下载");
+d = D("", 0, "9.0.0", t0);
+ok(!d.wait, "欠着的版本，退出了视频 → 现在下载");
+
 console.log("醒来时换上下好的版本：Update.pending() 认哪个（12-01）");
 const pend = (store, running) => {
   const c = loadUpdate({ localStorage: store, setTimeout: () => 0, clearTimeout() {} });

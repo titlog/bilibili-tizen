@@ -45,8 +45,10 @@ const sandbox = {
   Player: { on() {}, mode: () => mode, stop() {}, timings: () => "" },
   Settings: { get: (k, d) => d, set() {} },
   Diag: { record() {}, priv: (v) => v, plain: (v) => v, incident() {} },
+  API: { liveCodecRefused: (c) => { refusedCodecs.push(c); } },
   REPORT_TO: "",
 };
+const refusedCodecs = [];
 vm.createContext(sandbox);
 vm.runInContext(hooked, sandbox, { filename: "app.js" });
 const T = sandbox.window.__errTest;
@@ -96,6 +98,32 @@ assert.equal(r.qnAsk, 250); assert.equal(r.mseSteps, 2);
 r.failing = false; r.qnUsed = 250;
 T.event("error", DECODE);
 assert.equal(r.mseRefused, true, "out of steps with nothing known: AVPlay");
+
+/* 4032 on an AV1 / H.265 room the engine said yes to (12-03, brfytnya, Tizen
+ * 5.5): that codec is not picked again this run and the same room comes back
+ * on MSE — not AVPlay. A codec nobody can learn from (avc), or the selftest's
+ * made-up 4032, goes to AVPlay as before. */
+const UNSUP = "直播：加载失败 code=4032 category=4 severity=2（清单里：video/mp4 mp4a.40.2, av01.0.08M.08.0.110.01.01.01.0 1920x1080）";
+T.resetRun();
+mode = "live";
+r = room({ codecUsed: "av1" });
+T.setRoom(r);
+starts = 0; lines = [];
+T.event("error", UNSUP);
+assert.deepEqual(refusedCodecs, ["av1"]);
+assert.equal(r.mseRefused, false, "still MSE");
+assert.equal(starts, 1);
+assert.ok(lines.some((l) => /MSE 放不了这一路 av1（4032/.test(l)));
+r.failing = false; r.codecUsed = "avc";
+T.event("error", UNSUP.replace("av01.0.08M.08.0.110.01.01.01.0", "avc1.64002A"));
+assert.equal(r.mseRefused, true, "avc refused too: AVPlay");
+assert.deepEqual(refusedCodecs, ["av1"]);
+r = room({ codecUsed: "hevc" });
+T.setRoom(r);
+T.event("error", "直播：加载失败 code=4032 category=4 severity=2（自测造的）");
+assert.equal(r.mseRefused, true, "the selftest's 4032 still goes to AVPlay");
+assert.deepEqual(refusedCodecs, ["av1"]);
+console.log("✓ live 4032 on av1/hevc: the codec is dropped for the run, the room stays on MSE; avc and the selftest's go to AVPlay");
 
 /* AVPlay prepare failing on FLV: next route, run-wide, no reconnect spent. */
 T.resetRun();

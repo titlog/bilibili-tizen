@@ -363,8 +363,19 @@ await t("不补传：接收端拒收的（400、413）、后来传上过的、�
     tv.advance(5 * 60000);
     assert.equal(tv.sent.length, 0, line);
   }
+  /* 12-09: the player's words for an offline set — AVPlay's CONNECTION_FAILED
+   * (hfydwkys, nxyjxqxh: 补传 the morning after) and the 网络一直不顺 exit. */
+  for (const line of ["没传上：连不上，走 http（https ）（播放错误：prepare failed: InvalidAccessError: PLAYER_ERROR_CONNECTION_FAILED）",
+                      "没传上：连不上，走 http（https ）（播放错误：PLAYER_ERROR_CONNECTION_FAILED）",
+                      "没传上：超时，走 http（https 超时）（网络一直不顺，视频数据下不来——检查一下电视的网络，或者过一会儿再试）"]) {
+    const tv = television({ storage: missedRing(line) });
+    tv.advance(5 * 60000);
+    assert.equal(tv.sent.length, 0, line);
+  }
   for (const line of ["没传上：连不上，走 http（https 连不上）（加载失败：HTTP 0 / js 错误：x）",
-                      "没传上：HTTP 404 not found，走 https（加载失败：HTTP 0）"]) {
+                      "没传上：HTTP 404 not found，走 https（加载失败：HTTP 0）",
+                      "没传上：HTTP 404 not found，走 https（播放错误：PLAYER_ERROR_CONNECTION_FAILED）",
+                      "没传上：连不上，走 http（https 连不上）（播放错误：PLAYER_ERROR_CONNECTION_FAILED / js 错误：x）"]) {
     const tv = television({ storage: missedRing(line) });
     tv.advance(tv.Diag._test.RETRY_AFTER + 1000);
     assert.equal(tv.sent.length, 1, line);

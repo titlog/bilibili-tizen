@@ -971,6 +971,24 @@ var SelfTest = (function () {
          * posted from inside the callback, where the tally would never see it. */
         ["等待凭证检查", 3500, function () { return identityVerdict; }],
 
+        /* 12-09: 资讯 is ranked nowhere (web -400, app empty); its tab asks the
+         * old layout's leaf zones for the last three days' most played
+         * (api.js subzoneHot). Asked from the set itself — its engine, its
+         * UA, no CORS — since the desktop could only ask through a proxy. */
+        ["资讯页签有内容（旧分区近三天播放最多）", 200, function () {
+            var k = probe.zixun;
+            if (!k) {
+                k = probe.zixun = { n: -1, why: "" };
+                API.ranking(1009, function (items) { k.n = items.length; k.first = items[0]; },
+                            function (why) { k.why = String(why); });
+                return WAIT;
+            }
+            if (k.why) { return "资讯加载失败：" + k.why; }
+            if (k.n < 0) { return WAIT; }
+            post("资讯：" + k.n + " 条，第一条 " + (k.first ? k.first.bvid + "（" + k.first.play + " 播放）" : "-"));
+            return k.n > 0 ? null : "资讯一条都没有";
+        }, 20000, "20 秒没回来"],
+
         /* The switcher is reachable only by remote, so walk to it the way a
          * viewer does: up out of the grid, then right past every tab. */
         ["上键离开网格进入顶栏", 500, function () {

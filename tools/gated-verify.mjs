@@ -3,6 +3,9 @@
  *   - 排行 / 分区 answering -352: the app ranking first (asked twice when it
  *     comes back empty), then the web route once more with a buvid3, each step
  *     noted — and nothing of it when the web route answers or fails otherwise;
+ *   - 资讯 (1009), which no ranking answers (12-09): newlist_rank for the old
+ *     layout's four leaf zones, merged by plays; the app's region feed when
+ *     those have nothing;
  *   - a write refused by the gateway for its Origin (HTTP 403, an HTML page):
  *     sent again from a frame on api.bilibili.com, and every write after it
  *     straight there; not for other hosts, not for a JSON 403, and a frame the
@@ -22,7 +25,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* One fresh api.js per scenario: the gate and the frame are per run. */
-function load({ frame = "ok" } = {}) {
+function load({ frame = "ok", mse = null } = {}) {
   const calls = [], replies = [], notes = [], frames = [], fetches = [], fetchReplies = [];
   class FakeXHR {
     constructor() { this.readyState = 0; this.headers = {}; }
@@ -78,6 +81,7 @@ function load({ frame = "ok" } = {}) {
   const sandbox = { Auth, XMLHttpRequest: FakeXHR, document, URL, String, Number, Array, Object,
     JSON, Math, Date, RegExp, Promise, Error, parseInt, parseFloat, isFinite,
     encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout };
+  if (mse) { sandbox.MediaSource = { isTypeSupported: mse }; }
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: "api.js" });
   sandbox.API.onNote((kind, line) => notes.push(kind + ": " + line));
@@ -302,14 +306,14 @@ const appItem = (aid, extra = {}) => ({ title: "t" + aid, cover: "http://i0.hdsl
   t.respond({ code: 0, data: { b_3: "D1F0C0DE-0000-0000-0000-000000000000infoc", b_4: "x" } });
   t.respond({ code: 0, data: { list: [{ aid: 170001, bvid: "BV17x411w7KC", title: "v" }] } });
   let r;
-  t.API.ranking(1009, (items) => { r = { ok: items }; }, (why) => { r = { fail: why }; });
+  t.API.ranking(1020, (items) => { r = { ok: items }; }, (why) => { r = { fail: why }; });
   await sleep(600);
   assert.equal(r.ok.length, 1);
   assert.match(t.calls[3].url, /\/x\/frontend\/finger\/spi$/, "spi is asked without the account");
   const again = new URL(t.calls[4].url);
-  assert.equal(again.searchParams.get("rid"), "1009");
+  assert.equal(again.searchParams.get("rid"), "1020");
   assert.equal(again.searchParams.get("buvid3"), "D1F0C0DE-0000-0000-0000-000000000000infoc");
-  assert.deepEqual(t.notes, ["feed: 分区 1009 的排行 code -352 -352，app 端排行两次都是空的，带 buvid3 重问：1 条"]);
+  assert.deepEqual(t.notes, ["feed: 分区 1020 的排行 code -352 -352，app 端排行两次都是空的，带 buvid3 重问：1 条"]);
 
   // The buvid3 is asked for once a run.
   t.respond({ code: -352, message: "-352" });
@@ -323,6 +327,101 @@ const appItem = (aid, extra = {}) => ({ title: "t" + aid, cover: "http://i0.hdsl
   assert.equal(t.calls.filter((c) => /finger\/spi/.test(c.url)).length, 1);
   assert.match(t.notes[1], /^feed: 分区 1006 的排行 code -352 -352，app 端排行两次都是空的，带 buvid3 重问：code -352/);
   assert.equal(t.left(), 0);
+}
+
+// ── 资讯 (1009): ranked nowhere (web -400, app empty) → the old leaf zones' most played, merged ──
+{
+  const t = load();
+  const hot = (rows) => ({ code: 0, data: { numResults: rows.length, result: rows.map(([aid, bvid, play]) =>
+    ({ id: aid, bvid, title: "<em class=\"keyword\">t</em>" + aid, pic: "//i0.hdslb.com/a.jpg", author: "a", mid: 1,
+       duration: 61, play: String(play), senddate: 1796633818, pubdate: "2026-12-07 16:56:57" })) } });
+  t.respond(hot([[11, "BV1a", 500], [12, "BV1b", 9000]]));       /* 203 热点 */
+  t.respond({ code: 0, data: { numResults: 0, result: [] } });    /* 204 环球: nothing this week */
+  t.respond(hot([[13, "BV1c", 70000], [12, "BV1b", 9000]]));     /* 205 社会: BV1b again */
+  t.respond({ code: -412, message: "请求被拦截" });               /* 206 综合 */
+  const r = settle((ok, fail) => t.API.ranking(1009, ok, fail));
+  assert.deepEqual(Array.from(r.ok[0], (v) => v.bvid), ["BV1c", "BV1b", "BV1a"], "merged, one each, by plays");
+  assert.equal(r.ok[0][0].aid, 13);
+  assert.equal(r.ok[0][0].title, "t13", "search markup stripped");
+  assert.equal(r.ok[0][0].play, "7.0万");
+  assert.equal(r.ok[0][0].duration, "1:01");
+  assert.equal(r.ok[0][0].publishedAt, 1796633818);
+  assert.match(r.ok[0][0].pic, /^https:\/\/i0\.hdslb\.com\/a\.jpg@/);
+  assert.equal(t.calls.length, 4, "no ranking/v2 for 1009: it answers -400");
+  assert.deepEqual(t.calls.map((c) => new URL(c.url).searchParams.get("cate_id")), ["203", "204", "205", "206"]);
+  for (const c of t.calls) {
+    const u = new URL(c.url);
+    assert.equal(u.pathname, "/x/web-interface/newlist_rank");
+    assert.equal(u.searchParams.get("order"), "click");
+    assert.match(u.searchParams.get("time_from"), /^\d{8}$/);
+    assert.equal(u.searchParams.get("access_key"), null, "a public list: no account on it");
+  }
+  assert.deepEqual(t.notes, ["feed: 分区 1009 没有排行，改走旧分区 203/204/205/206 近三天播放最多：3 条（204 空，206 code -412 请求被拦截）"]);
+  assert.equal(t.left(), 0);
+}
+// ── …and nothing there either → the app's region feed for 202 (newest) ──
+{
+  const t = load();
+  for (let i = 0; i < 4; i++) { t.respond({ code: 0, data: { numResults: 0, result: [] } }); }
+  t.respond({ code: 0, data: { ctop: 1, cbottom: 2, new: [
+    { param: "170001", goto: "av", title: "n", cover: "http://i0.hdslb.com/b.jpg", name: "x", duration: 15, play: 488452, pubdate: 1796702930 },
+    { param: "x", goto: "av", title: "bad" }, { param: "170002", goto: "live", title: "not a video" }] } });
+  const r = settle((ok, fail) => t.API.ranking(1009, ok, fail));
+  assert.deepEqual(Array.from(r.ok[0], (v) => v.bvid), ["BV17x411w7KC"]);
+  const u = new URL(t.calls[4].url);
+  assert.equal(u.host + u.pathname, "app.bilibili.com/x/v2/region/dynamic");
+  assert.equal(u.searchParams.get("rid"), "202");
+  assert.match(t.notes[0], /^feed: 分区 1009 近三天播放最多一条都没有（203 空，204 空，205 空，206 空），改走 app 端分区最新：1 条$/);
+  assert.equal(t.left(), 0);
+  /* Both empty: the failure says what was asked. */
+  const t2 = load();
+  for (let i = 0; i < 4; i++) { t2.respond({ code: 0, data: { numResults: 0, result: [] } }); }
+  t2.respond({ code: 0, data: { new: [] } });
+  const r2 = settle((ok, fail) => t2.API.ranking(1009, ok, fail));
+  assert.match(r2.fail, /近三天播放最多一条都没有.*app 端分区最新也是空的/);
+}
+
+// ── live AV1 is asked with Shaka's own string; a codec Shaka turned away is not picked again ──
+{
+  /* Chromium 69 on Tizen 5.5 (12-03, brfytnya): yes to the short form, no to
+   * the string Shaka builds from the rooms' av1C. */
+  const asked = [];
+  const t = load({ mse: (type) => { asked.push(type); return !/av01\.0\.08M\.08\.0\.110/.test(type); } });
+  const room = (codecs) => ({ code: 0, data: { live_status: 1, playurl_info: { playurl: { g_qn_desc: [{ qn: 400, desc: "蓝光" }, { qn: 250, desc: "超清" }],
+    stream: [{ protocol_name: "http_hls", format: [{ format_name: "fmp4", codec: codecs.map(([name, qn]) =>
+      ({ codec_name: name, current_qn: qn, accept_qn: [10000, 400, 250], base_url: "/live/" + name + ".m3u8",
+         url_info: [{ host: "https://d1--cn-gotcha207.bilivideo.com", extra: "?x=1" }] })) }] }] } } } });
+  t.session.key = "";
+  t.respond(room([["avc", 250], ["hevc", 250], ["av1", 400]]));
+  let r = settle((ok, fail) => t.API.livePlay(1, ok, fail));
+  assert.equal(r.ok[0].codec, "avc", "av1 skipped: its full string is refused (avc wins the tie with hevc)");
+  assert.match(r.ok[0].shape, /这台电视解不了 av1/);
+  assert.ok(asked.some((x) => x.includes("av01.0.08M.08.0.110.01.01.01.0")), "asked with the full string");
+  assert.ok(!asked.some((x) => /codecs="av01\.0\.08M\.08"/.test(x)), "not the short one");
+  /* An engine that says yes to it, then Shaka turns it away (4032): app.js
+   * tells api.js, and the next pick of the run is not av1. */
+  const t2 = load({ mse: () => true });
+  t2.session.key = "";
+  t2.respond(room([["avc", 250], ["hevc", 250], ["av1", 400]]));
+  r = settle((ok, fail) => t2.API.livePlay(1, ok, fail));
+  assert.equal(r.ok[0].codec, "av1");
+  t2.API.liveCodecRefused("av1");
+  t2.respond(room([["avc", 250], ["hevc", 250], ["av1", 400]]));
+  r = settle((ok, fail) => t2.API.livePlay(1, ok, fail));
+  assert.equal(r.ok[0].codec, "avc");
+}
+
+// ── nav answers once: a dropped request (status 0, then onerror) is one failure ──
+{
+  const t = load();
+  t.respond("", 0);
+  const fails = [];
+  t.API.nav(() => fails.push("ok"), (w) => fails.push(w));
+  assert.deepEqual(fails, ["HTTP 0"]);
+  t.respond("<html>412</html>", 412);
+  const f2 = [];
+  t.API.nav(() => f2.push("ok"), (w) => f2.push(w));
+  assert.deepEqual(f2, ["HTTP 412"]);
 }
 
 // ── the app route fails too, and no buvid3 comes back → the original failure ──
@@ -443,4 +542,4 @@ const appItem = (aid, extra = {}) => ({ title: "t" + aid, cover: "http://i0.hdsl
   assert.equal(t.notes[1], "api: 从框里发也被拒：HTTP 403 网页");
 }
 
-console.log("✓ gates: ranking -352 falls back to the app route then buvid3, gateway-refused writes go through the frame, view gated twice goes to the app's view, aid↔bvid");
+console.log("✓ gates: ranking -352 falls back to the app route then buvid3, 资讯 (ranked nowhere) from the old leaf zones' most played, gateway-refused writes go through the frame, view gated twice goes to the app's view, aid↔bvid, live av1 asked as Shaka asks, nav answers once");

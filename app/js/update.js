@@ -15,10 +15,12 @@
  * then, once the network answers, the page reloads into the downloaded
  * version. Checked a
  * minute after every launch (boot-time fetches lose races to the player —
- * measured here, see CLAUDE.md), never while something is playing; while the
- * app stays open, every six hours — sooner after a check that failed
- * (waitAfter) — and a minute after it comes back from the background if the
- * last check is over an hour old.
+ * measured here, see CLAUDE.md), not while something is playing unless it has
+ * been playing for an hour (BUSY_MAX: then the manifest is asked, and a bundle
+ * it names waits for a pause or the end of the video); while the app stays
+ * open, every six hours — sooner after a check that failed (waitAfter) — and
+ * a minute after it comes back from the background if the last check is over
+ * an hour old.
  *
  * This file is part of every bundle, so the checking logic itself can be fixed
  * by an update; boot.js and the key cannot. tools/update-verify.mjs runs the
@@ -38,6 +40,13 @@ var Update = (function () {
     var FIRST_DELAY = 60000;
     var EVERY = 6 * 3600 * 1000;
     var BUSY_RETRY = 10 * 60000;
+    /* Playback put the check off this long: ask the manifest anyway. 12-04,
+     * 2reyf972 woke, played for three hours straight and never checked —
+     * every ten-minute tick found a video on. A manifest is a kilobyte; the
+     * bundle (~1.3 MB, then a sha256 and a localStorage write of the same
+     * size on the main thread) waits until the viewer pauses or leaves the
+     * video (`owed`, asked every OWED_EVERY). */
+    var BUSY_MAX = 60 * 60000, OWED_EVERY = 2 * 60000;
     var RETRY = 15 * 60000;              /* after a failed check; doubles per failure in a row */
     var WAKE_GAP = 3600 * 1000;          /* back from the background: check again if the last one is older */
     var TIMEOUT = 20000;
@@ -46,7 +55,10 @@ var Update = (function () {
     var K_SOURCE = "bili.update.source"; /* dev builds only, see manifestUrls() */
 
     var report = function () {};
-    var busy = function () { return false; };
+    /* "playing", "paused", or "" — truthy while a video is open. */
+    var busy = function () { return ""; };
+    var busySince = 0;   /* when ticks started finding a video on */
+    var owed = "";       /* a version the manifest named while a video played */
     var timer = 0;
     var checking = false;
     var lastError = "";
@@ -257,10 +269,18 @@ var Update = (function () {
                 var m = r.manifest, info = Boot.info();
                 var why = judge(m, { running: info.running, shell: Boot.SHELL, bad: parse(get(Boot.keys.bad)) || {}, downloaded: downloaded() });
                 if (why) {
+                    owed = "";
                     finish("不用下载：" + why, false, done,
                            { log: "（清单来自 " + host(murl) + "）", kind: (m.shell || 1) > Boot.SHELL ? "reinstall" : "" });
                     return;
                 }
+                if (!force && busy() === "playing") {
+                    owed = m.version;
+                    finish("有新版本 " + m.version + "：正在放视频，等暂停或者放完再下载", false, done,
+                           { log: "（清单来自 " + host(murl) + "）" });
+                    return;
+                }
+                owed = "";
                 getFirst(m.urls, safe(function (bb, burl) {
                     readBundle(sub, m, bb).then(safe(function (rb) {
                         if (rb.why) { finish(rb.why + "（" + host(burl) + "）", true, done); return; }
@@ -375,7 +395,7 @@ var Update = (function () {
     }
     /* The next check follows from the last record — EVERY when it cannot be
      * read back, so a storage that refuses writes cannot spin this. */
-    function rearm() { if (enabled()) { schedule(waitAfter(parse(get(K_LAST)), now()) || EVERY); } }
+    function rearm() { if (enabled()) { schedule(owed ? OWED_EVERY : waitAfter(parse(get(K_LAST)), now()) || EVERY); } }
     /* The first check of a launch ignores the record. It used to wait out six
      * hours from the last check, across launches — and on 10-22, with fixes an
      * hour apart, a set that had checked at 19:37 said nothing on any launch
@@ -386,23 +406,44 @@ var Update = (function () {
 
     function tick() {
         if (!enabled()) { return; }
-        if (busy()) { schedule(BUSY_RETRY); return; }
-        if (!firstOfRun) {
+        var d = due(busy(), busySince, owed, now());
+        busySince = d.busySince;
+        if (d.wait) { schedule(d.wait); return; }
+        if (d.note) { report("update", d.note); }
+        if (!firstOfRun && !owed) {
             var wait = waitAfter(parse(get(K_LAST)), now());
             if (wait > 0) { schedule(wait); return; }
         }
         firstOfRun = false;
+        busySince = 0;
         check(false, rearm);
+    }
+    /* What a tick does about playback, pure so update-verify can run it:
+     * {wait} to come back later, or go ahead (with a line to log). A version
+     * owed waits only for "playing"; anything else waits for an idle set
+     * until BUSY_MAX of it. */
+    function due(b, since, owedV, t) {
+        if (owedV) {
+            return b === "playing" ? { wait: OWED_EVERY, busySince: since } : { busySince: 0, note: "" };
+        }
+        if (!b) { return { busySince: 0 }; }
+        since = since || t;
+        if (t - since < BUSY_MAX) { return { wait: BUSY_RETRY, busySince: since }; }
+        return { busySince: since, note: "视频开了 " + Math.round((t - since) / 60000) + " 分钟还开着，先只查清单（有新版本的话等暂停或放完再下载）" };
     }
 
     return {
         /* From app.js's window.onload. opts.report(kind, text) is the app's log
-         * line; opts.busy() is true while something is playing. Says how this
-         * launch booted — boot.js itself has no way to report. */
+         * line; opts.busy() says "playing" while a video or a live room is on,
+         * "paused" while one is open and paused, "" otherwise (an older app.js
+         * answering true counts as playing). Says how this launch booted —
+         * boot.js itself has no way to report. */
         init: function (opts) {
             opts = opts || {};
             if (opts.report) { report = opts.report; }
-            if (opts.busy) { busy = opts.busy; }
+            if (opts.busy) {
+                busy = function () { var b = opts.busy(); return b === true ? "playing" : b || ""; };
+            }
             var info = Boot.info(), sub = !!subtle();
             report("update", "这次跑的是" + (info.running === info.packaged ? "安装包 " + info.packaged : "更新 " + info.running + "（安装包 " + info.packaged + "）") +
                    (info.note ? "；" + info.note : "") + "；自动更新" + (enabled() ? "开" : "关") +
@@ -444,6 +485,7 @@ var Update = (function () {
             };
         },
         _test: { verifySignature: verifySignature, sha256Hex: sha256Hex, judge: judge, readManifest: readManifest, readBundle: readBundle,
-                 record: record, waitAfter: waitAfter, RETRY: RETRY, EVERY: EVERY, WAKE_GAP: WAKE_GAP }
+                 record: record, waitAfter: waitAfter, due: due, RETRY: RETRY, EVERY: EVERY, WAKE_GAP: WAKE_GAP,
+                 BUSY_MAX: BUSY_MAX, BUSY_RETRY: BUSY_RETRY, OWED_EVERY: OWED_EVERY }
     };
 })();

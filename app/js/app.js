@@ -4789,26 +4789,51 @@
             var took = new Date().getTime() - t0;
             if (took >= 8000) { report("player", "强令牌花了 " + took + "ms 才有结果 " + bvid); }
         }
-        /* Not reaching the app endpoint at all is asked once more, two seconds
-         * on — the same rule as the first playurl (7680). 11-30, S2BW-RG2V:
-         * the mint hung twenty seconds (HTTP 0), the video exited on the
-         * durl's 403, and the next video's mint four minutes later answered
-         * in 382 ms. A refusal (a code) is an answer and is not repeated. */
-        var retried = false;
+        /* Not reaching the app endpoint at all is asked once more — the same
+         * rule as the first playurl (7680). 11-30, S2BW-RG2V: the mint hung
+         * twenty seconds (HTTP 0), the video exited on the durl's 403, and the
+         * next video's mint four minutes later answered in 382 ms. A refusal
+         * (a code) is an answer and is not repeated.
+         *
+         * But not into a network that is gone (12-09): 12-05, 8es2b2k4 (CN),
+         * the set's network had been down since 14:47:43, the mint hung its
+         * twenty seconds, the web dash and durl answered HTTP 0 in the same
+         * second — and the retry hung another twenty-two before the same exit.
+         * So a quick failure (under MINT_HUNG: refused at connect, no DNS) is
+         * asked again two seconds on, as before; one that hung first asks
+         * API.reachable whether bilibili answers at all — yes (a slow or
+         * flaky link, S2BW-RG2V's): mint again at once; no: fail now. */
+        var MINT_HUNG = 8000, retried = false, tAttempt = t0;
         function failed(why) {
+            var took = new Date().getTime() - tAttempt;
             if (!retried && /^(HTTP 0|network error|timeout)$/.test(String(why)) && playing && playing.cid === cid) {
                 retried = true;
-                report("player", "强令牌没连上（" + why + "，" + (new Date().getTime() - t0) + "ms），2 秒后再铸一次 " + bvid);
-                setTimeout(function () {
+                if (took < MINT_HUNG) {
+                    report("player", "强令牌没连上（" + why + "，" + took + "ms），2 秒后再铸一次 " + bvid);
+                    setTimeout(function () {
+                        if (!playing || playing.cid !== cid) { end(); onFail(why); return; }
+                        attempt();
+                    }, 2000);
+                    return;
+                }
+                API.reachable(function (up, how, ms) {
                     if (!playing || playing.cid !== cid) { end(); onFail(why); return; }
-                    attempt();
-                }, 2000);
+                    if (up) {
+                        report("player", "强令牌没连上（" + why + "，吊了 " + took + "ms），B 站接口答了（" + how + "，" + ms + "ms），再铸一次 " + bvid);
+                        attempt();
+                        return;
+                    }
+                    report("player", "强令牌没连上（" + why + "，吊了 " + took + "ms），B 站接口也没答（" + how + "）—— 电视这会儿连不上网，不再铸 " + bvid);
+                    end();
+                    onFail(why);
+                }, 5000);
                 return;
             }
             end();
             onFail(why);
         }
         function attempt() {
+            tAttempt = new Date().getTime();
             if (epId) {
                 API.playurlPgcStrong(epId, cid, qn, function (d) { end(); onOk(d); }, failed);
                 return;
@@ -5279,6 +5304,7 @@
             function mse(note) {
                 room.qnUsed = p.qn;
                 room.qnAccept = p.acceptQn;
+                room.codecUsed = p.codec;
                 open(p.qnName, p.codec, "", url, note);
                 Player.playLive(url);
                 var fake = liveFail4032Once ? "直播：加载失败 code=4032 category=4 severity=2（自测造的）" :
@@ -5584,6 +5610,23 @@
                     room.qnAsk = down;
                     report("live", "MSE 解不了 " + room.qnName + "（qn" + room.qnUsed + "），这个直播间" +
                            (known ? "回到刚才放得了的 qn" : "降到 qn") + down + " 再试");
+                    startLiveRoom("");
+                    return;
+                }
+                /* 4032 on AV1 or H.265: the engine said yes when api.js asked
+                 * (liveDecodable), Shaka asked with the full string the init
+                 * segment gives and found nothing it can play. 12-03, brfytnya
+                 * (Tizen 5.5): the av1 room went straight to AVPlay, 15 s with
+                 * no picture, closed — with avc 超清 in the same answer. That
+                 * codec is not picked again this run, and the same room comes
+                 * back on MSE with what is left; AVPlay only after that. Not
+                 * for the selftest's made-up 4032, whose step wants AVPlay. */
+                if (!decode && (room.codecUsed === "av1" || room.codecUsed === "hevc") && !/自测造的/.test(String(data))) {
+                    var refusedCodec = room.codecUsed;
+                    room.codecUsed = "";
+                    API.liveCodecRefused(refusedCodec);
+                    report("live", "MSE 放不了这一路 " + refusedCodec + "（4032：问引擎时说解得了，Shaka 拿完整的编码串一问不行），" +
+                           "这次运行不再挑 " + refusedCodec + "，这个直播间换别的编码、还走 MSE");
                     startLiveRoom("");
                     return;
                 }
@@ -8915,6 +8958,28 @@
                 return;
             }
 
+            /* Two exits player.js has already settled, so final here: no
+             * in-place restart, no durl, no strong token (12-09).
+             *  - The set was offline: it waited for the network (netRescue,
+             *    40 s and as long as the buffer played) and none came. 12-04
+             *    (2reyf972) the restart and the durl spent another two minutes
+             *    on a dead network and the exit said CONNECTION_FAILED.
+             *  - bilibili's video file stops there (shortVideo): every rung
+             *    asks for a picture that does not exist. 12-02 (7ckfdszb) two
+             *    ladder passes, then 「视频流被拒绝（403）——可能是临时限流」. */
+            if (/^网络卡住（电视连不上网/.test(String(data))) {
+                report("player", "电视断网没等回来，退出（不原地重启、不试渐进式）");
+                playTrouble(NET_STUCK, "网络卡住，电视断网");
+                failOut();
+                return;
+            }
+            if (/^画面只到 /.test(String(data))) {
+                report("player", "B 站的视频文件比标的时长短，退出（不原地重启、不试渐进式）：" + videoTag(playing.detail));
+                playTrouble("B 站那边这个视频的" + data + "，后面放不了，换一个视频看吧");
+                failOut();
+                return;
+            }
+
             /* A web-token 403 goes to the app endpoint FIRST — before the
              * in-place restart, before mirror rotation, before anything. Those
              * restart the same web manifest whose token the CDN is refusing, so
@@ -9281,6 +9346,19 @@
              * streams pulled while the page stays up — and "播放错误：
              * PLAYER_ERROR_CONNECTION_FAILED" sends the viewer looking for a
              * network problem that is not there. */
+            /* The addresses were asked for again (expired: a long suspend) and
+             * bilibili answered -404 — the video is not there any more. 12-04,
+             * ged5b88d (HK): suspended 5.2 days mid-video, both refetches
+             * 「code -404 啥都木有」, the exit 「播放错误：渐进式重取失败：code -404
+             * 啥都木有」 went up as an incident, and three seconds later the
+             * card's view answered -404 too. Said as that, not uploaded — the
+             * same answer the card gives when view says -404. */
+            if (/重取失败[：: ]*code -404\b/.test(String(data))) {
+                report("player", "不算出事（稿件没了）：" + videoTag(playing.detail) + " 重取播放地址答 -404（" + data + "）");
+                toast("这个视频看不了了：B 站上已经没有它了（可能被删除或下架）");
+                failOut();
+                return;
+            }
             var refused = playing.refused || String(data).indexOf("403") >= 0;
             /* DASH died of hung requests: the network, whatever the durl answered. */
             var stuck = netStuck(playing.dashWhy) || netStuck(data);
@@ -9633,7 +9711,13 @@
              * replaces measured all five routes open on 2026-08-03). It reports
              * which code this launch runs and why, then checks a minute later,
              * never while something plays, and every six hours after that. */
-            try { Update.init({ report: report, busy: function () { return !!playing; } }); }
+            try {
+                Update.init({ report: report, busy: function () {
+                    if (liveRoom) { return "playing"; }
+                    if (!playing) { return ""; }
+                    return Player.userPaused() ? "paused" : "playing";
+                } });
+            }
             catch (e) { report("update", "Update.init 抛异常：" + (e && e.message)); }
         }
         /* An update that could not reach the home screen was thrown out by
