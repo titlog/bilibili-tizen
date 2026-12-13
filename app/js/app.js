@@ -2281,10 +2281,7 @@
              * error page, in words a viewer can act on. */
             var cut = /^(HTTP 0|network error)$/.test(String(why));
             var nowMs = new Date().getTime(), net0 = net || { t0: asked, n: 0 };
-            if (cut && nowMs - asked < 5000 && net0.n < FEED_NET_WAITS.length && nowMs - net0.t0 < FEED_NET_BUDGET) {
-                var wait = FEED_NET_WAITS[net0.n];
-                report("feed", kind + " 连不上（" + why + "），" + (wait / 1000) + " 秒后自动重来（第 " + (net0.n + 1) + " 次）");
-                setScreen('<div class="empty">网络不顺，正在自动重试…</div>');
+            var again = function (wait) {
                 setTimeout(function () {
                     /* Only onto the screen it was asked for: the viewer may have gone to
                      * 搜索, 我的 or a video meanwhile, none of which moves feedRequest. */
@@ -2294,6 +2291,37 @@
                     }
                     loadFeed(kind, false, 0, false, { t0: net0.t0, n: net0.n + 1 });
                 }, wait);
+            };
+            var slowCut = nowMs - asked >= 5000;
+            /* A slow attempt must also start inside the budget: each one can
+             * hang another ten seconds, and the error page is still the
+             * honest end of a network that is not coming. */
+            if (cut && net0.n < FEED_NET_WAITS.length && nowMs - net0.t0 < FEED_NET_BUDGET &&
+                    (!slowCut || nowMs - net0.t0 + FEED_NET_WAITS[net0.n] <= FEED_NET_BUDGET)) {
+                var wait = FEED_NET_WAITS[net0.n];
+                setScreen('<div class="empty">网络不顺，正在自动重试…</div>');
+                if (!slowCut) {
+                    report("feed", kind + " 连不上（" + why + "），" + (wait / 1000) + " 秒后自动重来（第 " + (net0.n + 1) + " 次）");
+                    again(wait);
+                    return;
+                }
+                /* A slow HTTP 0 (12-10, ey3h266y: a cold start, every request
+                 * answering HTTP 0 after ~11 s; the upload eight seconds later
+                 * connected) went straight to the error page — only a quick
+                 * failure was asked again. Now, as the strong-token mint does:
+                 * ask whether bilibili answers at all. Yes → again at once; no →
+                 * the same waits as a quick failure, inside the same budget. */
+                var took = nowMs - asked;
+                API.reachable(function (up, how, ms) {
+                    if (req !== feedRequest) { return; }
+                    if (up) {
+                        report("feed", kind + " 连不上（" + why + "，吊了 " + took + "ms），B 站接口答了（" + how + "，" + ms + "ms），马上重来（第 " + (net0.n + 1) + " 次）");
+                        again(0);
+                        return;
+                    }
+                    report("feed", kind + " 连不上（" + why + "，吊了 " + took + "ms），B 站接口也没答（" + how + "），" + (wait / 1000) + " 秒后自动重来（第 " + (net0.n + 1) + " 次）");
+                    again(wait);
+                }, 5000);
                 return;
             }
             /* The upload's reason carries only the words on the screen; which
@@ -6640,19 +6668,76 @@
      * the check playPgc() makes: without a bvid and cid there is nothing to
      * ask playurl for (cid=undefined, then 「播放失败」 as an incident). */
     function pgcPlayable(ep) { return !!(ep && ep.bvid && ep.cid); }
+    /* The 花絮 / 预告 / other sections, a page of PGC_GROUP at a time
+     * (2026-12-13). k3rpfhtm (Tizen 5.5): every panel open took ~1.1 s —
+     * 切布局 ≈ 520 ms and 焦点 ≈ 500 ms, two forced layouts — on a season
+     * whose sections held 123 + 112 + 2 + 21 + 873 playable entries: all
+     * 1,131 chips were written into the panel on every open (the 正片 above
+     * was already paged by 20). Now each section shows one page with a chip
+     * either side to move; extraPage remembers the page per section for the
+     * season on screen. */
+    var extraPage = { season: 0, pages: {} };
+    function extraRowHtml(sec, i, page) {
+        var eps = [], j;
+        for (j = 0; j < sec.episodes.length; j++) { if (pgcPlayable(sec.episodes[j])) { eps.push(j); } }
+        var pages = Math.ceil(eps.length / PGC_GROUP) || 1;
+        page = Math.max(0, Math.min(pages - 1, page || 0));
+        var from = page * PGC_GROUP, to = Math.min(eps.length, from + PGC_GROUP), row = "";
+        if (page > 0) {
+            row += '<div class="opt opt-range focusable" data-section="' + i + '" data-page="' + (page - 1) + '">← ' +
+                   (from - PGC_GROUP + 1) + "~" + from + "</div>";
+        }
+        for (j = from; j < to; j++) {
+            var ep = sec.episodes[eps[j]];
+            row += '<div class="opt focusable" data-section="' + i + '" data-episode="' + eps[j] + '">' +
+                esc(ep.title) + (ep.badge ? ' · ' + esc(ep.badge) : '') + '</div>';
+        }
+        if (to < eps.length) {
+            row += '<div class="opt opt-range focusable" data-section="' + i + '" data-page="' + (page + 1) + '">' +
+                   (to + 1) + "~" + Math.min(eps.length, to + PGC_GROUP) + "（共 " + eps.length + "）→</div>";
+        }
+        return { html: row, count: eps.length, page: page };
+    }
+    function bindExtraChips(s, root) {
+        var chips = root.querySelectorAll('.opt');
+        for (var i = 0; i < chips.length; i++) {
+            (function (node) {
+                node.onselect = function () {
+                    var seasonIndex0 = node.getAttribute('data-season');
+                    if (seasonIndex0 !== null) { showPgcSeason(s.seasons[Number(seasonIndex0)].seasonId); return; }
+                    var si = Number(node.getAttribute('data-section')), pg = node.getAttribute('data-page');
+                    if (pg !== null) {
+                        /* Another page of this section, in place; the ring goes
+                         * to the chip at the end it came in from. */
+                        var back = Number(pg) < (extraPage.pages[si] || 0);
+                        extraPage.pages[si] = Number(pg);
+                        var rowEl = node.parentNode, r = extraRowHtml(s.sections[si], si, Number(pg));
+                        rowEl.innerHTML = r.html;
+                        bindExtraChips(s, rowEl);
+                        var eps0 = rowEl.querySelectorAll('[data-episode]');
+                        Nav.focus(back ? eps0[eps0.length - 1] : eps0[0]);
+                        return;
+                    }
+                    closeOptions();
+                    var selected = s.sections[si].episodes[Number(node.getAttribute('data-episode'))];
+                    play(pgcEpisodeDetail(s, selected), selected.cid);
+                };
+            })(chips[i]);
+        }
+    }
     function paintPgcExtras() {
         var group = el("opt-pgc-extra"), d = playing && playing.detail;
         if (!d || !d.epId || !d.season) { group.className = "opt-group hidden"; group.innerHTML = ""; return; }
-        var s = d.season, html = "", i, j, skipped = 0;
+        var s = d.season, html = "", i, skipped = 0, shown = 0, total = 0;
+        if (extraPage.season !== s.seasonId) { extraPage = { season: s.seasonId, pages: {} }; }
         for (i = 0; i < s.sections.length; i++) {
-            var row = "";
-            for (j = 0; j < s.sections[i].episodes.length; j++) {
-                var ep = s.sections[i].episodes[j];
-                if (!pgcPlayable(ep)) { skipped++; continue; }
-                row += '<div class="opt focusable" data-section="' + i + '" data-episode="' + j + '">' +
-                    esc(ep.title) + (ep.badge ? ' · ' + esc(ep.badge) : '') + '</div>';
+            for (var j = 0; j < s.sections[i].episodes.length; j++) { if (!pgcPlayable(s.sections[i].episodes[j])) { skipped++; } }
+            var r = extraRowHtml(s.sections[i], i, extraPage.pages[i] || 0);
+            total += r.count;
+            if (r.count) {
+                shown += Math.min(PGC_GROUP, r.count - r.page * PGC_GROUP);
+                html += '<div class="opt-label">' + esc(s.sections[i].title) + '</div><div class="opt-row hscroll">' + r.html + '</div>';
             }
-            if (row) { html += '<div class="opt-label">' + esc(s.sections[i].title) + '</div><div class="opt-row hscroll">' + row + '</div>'; }
         }
         if (skipped) { report("player", "番剧花絮里 " + skipped + " 条没有稿件（bvid / cid），不列"); }
         if (s.seasons.length > 1) {
@@ -6665,21 +6750,10 @@
             html += '</div>';
         }
         group.innerHTML = html; group.className = html ? "opt-group" : "opt-group hidden";
-        var chips = group.querySelectorAll('.opt');
-        for (i = 0; i < chips.length; i++) {
-            (function (node) {
-                node.onselect = function () {
-                    var seasonIndex0 = node.getAttribute('data-season');
-                    if (seasonIndex0 !== null) { showPgcSeason(s.seasons[Number(seasonIndex0)].seasonId); }
-                    else {
-                        closeOptions();
-                        var selected = s.sections[Number(node.getAttribute('data-section'))].episodes[Number(node.getAttribute('data-episode'))];
-                        play(pgcEpisodeDetail(s, selected), selected.cid);
-                    }
-                };
-            })(chips[i]);
-        }
+        pgcExtraCount = { shown: shown, total: total };
+        bindExtraChips(s, group);
     }
+    var pgcExtraCount = { shown: 0, total: 0 };
 
     function showPgcSeason(seasonId) {
         var session = playing, token = newView();
@@ -6908,6 +6982,13 @@
     function videoQualityChoices() {
         var have = (playing && (playing.tiers && playing.tiers.length ? playing.tiers : playing.accept)) || [],
             steps = Settings.qnSteps(), out = [], at = {};
+        /* Not the tiers this set's player has dropped from a manifest that
+         * carried them (2026-12-13, k3rpfhtm: Tizen 5.5, 「4K」 picked six
+         * times, each a reopen that played 1080P again — Shaka's hardware
+         * resolution check holds every Tizen it cannot ask at 1920x1080). */
+        var cannot = Player.unusableQns ? Player.unusableQns() : [];
+        var usable = have.filter(function (q) { return cannot.indexOf(Number(q)) < 0; });
+        if (usable.length) { have = usable; }
         for (var i = 0; i < steps.length; i++) {   /* steps run best first */
             var best = 0;
             for (var j = 0; j < have.length; j++) { if (have[j] <= steps[i] && have[j] > best) { best = have[j]; } }
@@ -7146,6 +7227,7 @@
         }
         ot.mark("焦点");
         ot.done("分P " + ((d.pages || []).length) + " · 合集 " + document.querySelectorAll("#opt-season .opt").length +
+                (d.epId ? " · 花絮 " + pgcExtraCount.shown + "/" + pgcExtraCount.total : "") +
                 " · 相关 " + ((d.related || []).length) + " · 播放器 " + Player.mode());
     }
 
@@ -8159,6 +8241,7 @@
     function downgrade(why) {
         if (!playing || playing.downgraded) { stopPlayback(); return; }
         playing.downgraded = true;
+        playing.progWhy = String(why || "");
         el("player-loading").className = "";
         report("player", "progressive refused (" + why + "), switching to dash");
         Player.learnRoute(playing.cid, "dash");
@@ -8242,12 +8325,55 @@
             report("player", "dash 兜底：playurl 失败（" + w2 + "）" +
                    (playing !== session ? "，而且会话已经没了" : ""));
             if (playing !== session) { return; }
-            learnCharge(session, function () {
-                if (playing !== session) { report("player", "问完是不是充电专属，已经在看别的，不报"); return; }
-                playTrouble("播放失败：" + w2);
-                failOut();
+            strongSingleFile(session, function () {
+                learnCharge(session, function () {
+                    if (playing !== session) { report("player", "问完是不是充电专属，已经在看别的，不报"); return; }
+                    playTrouble(noStreamWords(w2, session), "播放失败：" + w2);
+                    failOut();
+                });
             });
         });
+    }
+
+    /* A video bilibili serves only as one file, refused under the web token,
+     * with no DASH to fall back to (nstyr8q8, 12-13): the app endpoint's own
+     * single file, once — the strong token is what gets refused streams
+     * through everywhere else. A failure of that file lands in
+     * finalFallback (downgraded is set), whose exit names the refusal. */
+    function strongSingleFile(session, otherwise) {
+        var d = session.detail;
+        if (session.triedStrongDurl || !d || d.epId || !Auth.isLoggedIn() || !Auth.accessKey()) { otherwise(); return; }
+        session.triedStrongDurl = true;
+        withAid(session, function (aid) {
+            if (playing !== session) { return; }
+            if (!aid) { report("player", "单文件被拒、没有 DASH，换不到 aid，问不了 app 端点"); otherwise(); return; }
+            report("player", "单文件被拒（" + (session.progWhy || "?") + "）、也没有 DASH：问 app 端点要强令牌的单文件");
+            API.playurlProgressiveStrong(aid, session.cid, qnCap(), function (r) {
+                if (playing !== session) { report("player", "强令牌单文件回来时会话已经没了，丢弃"); return; }
+                report("player", "强令牌单文件 qn=" + r.quality + " accept=" + (r.accept || []).join(",") + "，走 AVPlay");
+                session.failed = false;
+                session.refused = false;
+                session.timed = false;
+                session.timedLabel = "到画面(强令牌单文件)";
+                Player.startTiming();
+                startProgressive(r);
+            }, function (why) {
+                if (playing !== session) { return; }
+                report("player", "强令牌单文件也没拿到（" + why + "）");
+                otherwise();
+            });
+        });
+    }
+
+    /* What the screen says when the DASH fallback found nothing: the API's
+     * words are for the log (「no dash streams」 reached the screen as is). */
+    function noStreamWords(w2, session) {
+        if (/^no dash streams$/.test(String(w2))) {
+            var refused = /403/.test(session.progWhy || "");
+            return "这个视频 B 站只给了单个文件" + (refused ? "，而那个文件被服务器拒绝了（403）" : "，而它放不出来") +
+                   "——过几分钟再试，或者换一个视频";
+        }
+        return "播放失败：" + w2;
     }
 
     /* Whether a failing video is 充电专属, when nothing has said so yet. On no
@@ -8731,6 +8857,22 @@
              * a hand-rolled step-down and announced "原画质取不到" every time the
              * picture got better. */
             setQualityBadge(QUALITY_NAMES[data.id] || ("QN " + data.id));
+        } else if (kind === "tiercap") {
+            /* The player dropped tiers the manifest carried (player.js
+             * noteTierCap). The panel stops offering them; a viewer whose own
+             * pick was one of them is told once, instead of a reopen that
+             * silently plays the lower tier again. */
+            if (!playing) { return; }
+            var dropped = data.dropped || [], mine = false;
+            for (var di = 0; di < dropped.length; di++) { if (videoQn.qn && dropped[di] <= videoQn.qn) { mine = true; } }
+            if (mine && !playing.tierTold) {
+                playing.tierTold = true;
+                var topName = QUALITY_NAMES[Math.max.apply(null, dropped)] || ("QN " + Math.max.apply(null, dropped));
+                toast("这台电视的播放器用不了 " + topName + "，放的是 " +
+                      (data.kept ? (QUALITY_NAMES[data.kept] || ("QN " + data.kept)) : "低一档"));
+                report("player", "选的画质这台用不了：" + topName + "，播放器最高用到 " + (data.kept ? "qn" + data.kept : "无"));
+            }
+            if (optionsOpen) { paintPlaybackControls(); }
         } else if (kind === "tokenSwap") {
             /* B: the web token was refused mid-play and the player kept going
              * on its buffer (`data` is how many seconds of it). Mint the strong
@@ -9150,9 +9292,12 @@
             if (playing.shown && watchedMs > 3000) {
                 /* This used to log 「保持不动」 and do exactly that — nothing.
                  * The guard was written against stale errors restarting a
-                 * healthy video, but stale errors are already filtered by the
-                 * generation guards; every error that can still reach this
-                 * point is terminal. A media element with an error is dead
+                 * healthy video, but stale errors are filtered by the
+                 * generation guards in player.js — Shaka's own "error" event
+                 * included only since 2026-12-13 (shakaLoadGen): before that
+                 * a 7003 raised by the unload of a torn-down player reached
+                 * here and ended an expiry refetch (9aw3c885). Every error
+                 * that can still reach this point is terminal. A media element with an error is dead
                  * until something loads it again, and AVPlay after
                  * PLAYER_ERROR is stopped. So 「保持不动」 preserved a corpse:
                  * frozen picture, no toast, and `playing.failed` swallowing

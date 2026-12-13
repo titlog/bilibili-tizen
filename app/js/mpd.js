@@ -117,6 +117,10 @@ var Mpd = (function () {
 
     var chosen = "";
     var topBw = 0;       /* the highest video bandwidth in the last build, for the buffer budget in player.js */
+    /* The video reps the last build wrote, best first, as {id, width, height,
+     * codecs, bandwidth, frameRate}: player.js compares them with what Shaka
+     * kept after its own filters (2026-12-13, 4K on old Tizen). */
+    var builtVideos = [];
 
     /* `anySegments`: judge the reps as if their segment ranges were known —
      * the strong-token path has to decide which files' headers to read first,
@@ -187,6 +191,7 @@ var Mpd = (function () {
          * question often enough. */
         chosen: function () { return chosen; },
         topBandwidth: function () { return topBw; },
+        builtVideos: function () { return builtVideos.slice(); },
 
         /* What a response that build() could not make a manifest of had in
          * it, for the log. 「拼不出播放清单（缺少分段索引）」 used to cover no
@@ -267,6 +272,10 @@ var Mpd = (function () {
             var silent = !!dash.silent && !(dash.audio || []).length;
             if (!videos.length || (!audios.length && !silent)) { return ""; }
             topBw = videos[0].bandwidth || 0;
+            builtVideos = videos.map(function (r) {
+                return { id: r.id, width: r.width || 1920, height: r.height || 1080, codecs: r.codecs,
+                         bandwidth: r.bandwidth || 1000000, frameRate: String(r.frameRate || r.frame_rate || "25") };
+            });
 
             var vBody = "";
             for (var i = 0; i < videos.length; i++) {

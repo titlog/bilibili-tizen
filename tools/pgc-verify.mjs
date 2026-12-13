@@ -147,6 +147,8 @@ const anchor = "    window.onload = function () {";
 assert.equal(appSource.split(anchor).length, 2, "app.js test hook location changed");
 const hooked = appSource.replace(anchor, `
     window.pgcTest = {
+        extras: paintPgcExtras,
+        setReport: function (fn) { report = fn; },
         search: function (media) { state.searchMedia = media; state.results = []; paintResults([]); },
         playVideo: playVideo,
         startPgc: playPgc,
@@ -295,6 +297,58 @@ T.next((n) => { next = n; });
 assert.equal(next.detail.epId, 2); assert.equal(next.cid, 2);
 assert.match(next.title, /^正片第 2 集/);
 console.log("  ✓ 搜索置顶与折段、哪些卡片走番剧、开哪一集、试看拒播、面板正片");
+/* 花絮 and the other sections a page at a time (k3rpfhtm, 12-13: season 28747
+ * has 123 + 112 + 2 + 21 + 873 playable extras, all written into the panel on
+ * every open — ~1.1 s per open on a Tizen 5.5). */
+{
+  const parse = (h) => [...h.matchAll(/<div class="(opt[^"]*)" ([^>]*)>([^<]*)<\/div>/g)].map((m) => {
+    const attrs = Object.fromEntries([...m[2].matchAll(/([\w-]+)="([^"]*)"/g)].map((a) => [a[1], a[2]]));
+    return { className: m[1], text: m[3], attrs };
+  });
+  const rows = [];
+  function fakeRow(h) {
+    const row = { _h: h, set innerHTML(v) { this._h = v; this._n = null; }, get innerHTML() { return this._h; },
+      querySelectorAll(sel) {
+        if (!this._n) { this._n = parse(this._h).map((n) => Object.assign({ getAttribute: (k) => n.attrs[k] ?? null, parentNode: row }, n)); }
+        return sel === "[data-episode]" ? this._n.filter((n) => n.attrs["data-episode"] !== undefined) : this._n;
+      } };
+    return row;
+  }
+  const group = { className: "", _h: "", set innerHTML(v) { this._h = v; rows.length = 0;
+      for (const part of v.split('<div class="opt-row hscroll">').slice(1)) {
+        rows.push(fakeRow(part.split('<div class="opt-label">')[0].replace(/<\/div>$/, "")));
+      } },
+    get innerHTML() { return this._h; },
+    querySelectorAll() { return rows.flatMap((r) => r.querySelectorAll(".opt")); } };
+  nodes["opt-pgc-extra"] = group;
+  const lines = [];
+  T.setReport((k, l) => lines.push(l));
+  const sec = (title, n, playable = true) => ({ title, episodes: Array.from({ length: n }, (_, i) =>
+    (playable ? { bvid: "BVx" + i, cid: 1000 + i, title: title + i } : { title: title + i })) });
+  const season = { seasonId: 28747, title: "修仙", episodes: [], seasons: [{ seasonId: 28747, title: "修仙" }],
+    sections: [sec("特别花絮", 123), sec("预告", 112), sec("UP论道", 30, false), sec("虚天战纪", 2), sec("2020版", 21), sec("修仙之旅", 873)] };
+  T.setPlaying({ detail: { epId: 1, bvid: "BV1", cid: 1, season }, cid: 1 });
+  T.extras();
+  const all = parse(group.innerHTML);
+  const eps = all.filter((n) => n.attrs["data-episode"] !== undefined);
+  assert.equal(eps.length, 20 + 20 + 2 + 20 + 20, "one page of each section, not 1,131 chips");
+  assert.equal(all.length - eps.length, 4, "a 下一页 chip on the four long sections");
+  assert.ok(lines.some((l) => /番剧花絮里 30 条没有稿件/.test(l)));
+  const longRow = rows[4];   /* 修仙之旅 */
+  const more = longRow.querySelectorAll(".opt").find((n) => n.attrs["data-page"] === "1");
+  assert.equal(more.text, "21~40（共 873）→");
+  more.onselect();
+  const page2 = parse(longRow.innerHTML);
+  assert.equal(page2[0].text, "← 1~20");
+  assert.equal(page2.filter((n) => n.attrs["data-episode"] !== undefined)[0].attrs["data-episode"], "20");
+  assert.equal(focused.attrs["data-episode"], "20", "the ring on the first of the new page");
+  /* Repainted (the panel opened again): the section stays on its page. */
+  T.extras();
+  assert.match(group.innerHTML, /data-section="5" data-episode="20"/);
+  assert.doesNotMatch(group.innerHTML, /data-section="5" data-episode="0"/);
+  console.log("  ✓ 番剧花絮按 20 个一页：1131 个只画 82 个，翻页原地换、焦点落在新一页，重开面板记着页");
+}
+
 
 /* 继续观看: progress stays keyed bvid:cid, the card carries the ep_id. The
  * account's copy of the same part has none; merged, the card keeps it (and

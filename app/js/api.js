@@ -1977,6 +1977,27 @@ var API = (function () {
             }, onFail);
         },
 
+        /* The single file under the app endpoint's (strong) token (2026-12-13).
+         * nstyr8q8: an old upload bilibili serves only as one file (qn=16,
+         * accept=16) — no DASH from either endpoint. The web token's file was
+         * 403 on both hosts, the strong path threw the app answer away for
+         * having no dash, and the screen said 「播放失败：no dash streams」.
+         * Same shape as playurlProgressive; AVPlay plays it. */
+        playurlProgressiveStrong: function (aid, cid, qn, onOk, onFail) {
+            if (typeof Auth === "undefined" || !Auth.accessKey()) { onFail("无 access_key，app 端点不可用"); return; }
+            if (!aid) { onFail("没有 aid"); return; }
+            var appUrl = "https://app.bilibili.com/x/playurl?" +
+                Auth.signTv({ access_key: Auth.accessKey(), aid: aid, cid: cid, qn: qn || 80, fnval: 1, fnver: 0,
+                              platform: "android", mobi_app: "android", build: 7280300 });
+            getJson(appUrl, function (d) {
+                if (!d || !d.durl || !d.durl.length) { onFail("app 端点也没有单文件" + (d && d.dash ? "（有 dash）" : "")); return; }
+                var urls = mirrors(d.durl[0].url, d.durl[0].backup_url, true);
+                var pm = /[?&]deadline=(\d+)/.exec(String(urls[0] || ""));
+                onOk({ url: urls[0], urls: urls, quality: d.quality, accept: d.accept_quality || [],
+                       deadline: pm ? parseInt(pm[1], 10) : 0, fetchedAt: new Date().getTime(), strong: true });
+            }, onFail);
+        },
+
         playurlDash: function (bvid, cid, qn, onOk, onFail, epId) {
             if (playurlCut(onFail)) { return; }
             /* The 4K bit (128) joins the AV1 one when the quality setting reaches

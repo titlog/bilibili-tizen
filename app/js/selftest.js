@@ -361,6 +361,14 @@ var SelfTest = (function () {
             return (now && now.parentNode && now.parentNode.id === "feed-grid")
                 ? null : "焦点没有落在推荐网格的卡片上";
         }],
+        /* 2026-12-13: Tizen 3–6.5 never reached a 2160 picture (Shaka holds a
+         * set it cannot ask at 1920x1080). This set does; the line records what
+         * its webapis answered, to set against an old set's 「画质：」 line. */
+        ["Shaka 的硬件分辨率问询", 100, function () {
+            var p = Player.hardwareProbe();
+            post("硬件分辨率：" + p);
+            return /→ Shaka 按 \d+x\d+$/.test(p) ? null : "问询没有结论：" + p;
+        }],
         ["探测流地址", 200, function () { probeStream(); probeZones(); return null; }],
         ["等待探测结果", 4000, function () { return null; }],
         ["分区都有内容", 100, zoneVerdict],

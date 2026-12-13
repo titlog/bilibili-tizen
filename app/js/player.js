@@ -43,6 +43,13 @@ var Player = (function () {
     var liveSeen = "";       /* the variants Shaka parsed out of the live playlist being loaded */
     var avGeneration = 0;    /* same, for the avplay singleton's listener */
     var shakaPlayer = null;  /* the live DASH player, kept across videos */
+    /* The mseGeneration whose load() Shaka is running (set when the load step
+     * itself starts, after the previous unload has finished). Shaka's "error"
+     * event carries no generation of its own: 2026-12-11 (9aw3c885) a set woke
+     * from a 22-hour suspend, the expiry refetch called Player.stop(), and
+     * the unload it queued raised 7003 OBJECT_DESTROYED — which reached
+     * app.js as the refetched session's final error and exited it. */
+    var shakaLoadGen = -1, staleErrors = 0;
     /* load() and unload() both take time and both own the media element while
      * they run, so they are queued rather than raced. */
     var shakaOp = Promise.resolve();
@@ -1238,6 +1245,21 @@ var Player = (function () {
         });
         player.addEventListener("error", function (e) {
             var err = e && e.detail;
+            /* An error from a load that is no longer the current one — reset()
+             * moved mseGeneration, or the next load has not started because the
+             * previous unload is still running — belongs to a session app.js
+             * has already left. So do LOAD_INTERRUPTED (7000) and
+             * OBJECT_DESTROYED (7003) whenever they come: they are what
+             * unload() and a superseding load() raise by definition. Logged,
+             * never emitted. */
+            var teardown = !!(err && err.category === 7 && (err.code === 7000 || err.code === 7003));
+            if (shakaLoadGen !== mseGeneration || teardown) {
+                if (staleErrors++ < 3) {
+                    log("shaka " + describeShakaError(err) + " 来自" +
+                        (shakaLoadGen !== mseGeneration ? "已经拆掉（或还没开始）的那次加载" : "拆播放器本身") + "，丢弃");
+                }
+                return;
+            }
             /* 直播 has none of the on-demand machinery below — no manifest of
              * ours, no files to drop. A recoverable error is Shaka retrying;
              * a critical one goes to app.js, which fetches a fresh address. */
@@ -2894,12 +2916,14 @@ var Player = (function () {
              * filter. Every rebuild rung would otherwise leave its debris in
              * 在飞 and the next stall would read as a hung connection. */
             resetSegTraffic();
+            shakaLoadGen = gen; staleErrors = 0;
             return player.load(url, startAt);
         }).then(function () {
             try { URL.revokeObjectURL(url); } catch (e) {}
             if (gen !== mseGeneration) { return; }
             mark("loaded");
             loadPending = false;
+            try { noteTierCap(player); } catch (eT) { log("画质对照没做成：" + (eT && eT.message)); }
             if (pendingSeekMs >= 0) {
                 var ps = pendingSeekMs;
                 pendingSeekMs = -1;
@@ -3130,6 +3154,7 @@ var Player = (function () {
             shakaOp = shakaOp.then(function () {
                 if (gen !== mseGeneration) { return null; }
                 resetSegTraffic();
+                shakaLoadGen = gen; staleErrors = 0;
                 return player.load(url, null, "application/x-mpegurl");
             }).then(function () {
                 if (gen !== mseGeneration) { return; }
@@ -3161,6 +3186,96 @@ var Player = (function () {
     function startPlaying(v, onRefused) {
         var p = v.play();
         if (p && typeof p.then === "function") { p.then(null, onRefused); }
+    }
+
+    /* What Shaka's Tizen branch of its hardware-resolution check (yc() in the
+     * vendored 4.12.5) gets on this set, step by step: it starts from
+     * 1920x1080, then takes webapis.systeminfo.getMaxVideoResolution() if it
+     * exists, else 7680x4320 if productinfo.is8KPanelSupported(), else
+     * 3840x2160 if productinfo.isUdPanelSupported() — and any exception on
+     * the way leaves 1920x1080 (「Tizen: Error detecting screen size」 on the
+     * console, which no diagnostic upload carries). 2026-12-13: of 22 sets
+     * that were offered qn=120, none of the 15 on Tizen 3–6.5 ever switched
+     * to a 2160 picture and all 7 on Tizen 9/10 did. Asked the same way, once
+     * per run, so the log says which step failed. */
+    var hwProbe = "";
+    function hardwareResolutionProbe() {
+        if (hwProbe) { return hwProbe; }
+        var out = [];
+        function step(name, fn) {
+            try { var r = fn(); out.push(name + "=" + (r && typeof r === "object" ? (r.width + "x" + r.height) : String(r))); return r; }
+            catch (e) { out.push(name + " 抛错（" + ((e && (e.name || "")) + " " + (e && e.message || "")).trim() + "）"); return undefined; }
+        }
+        if (typeof webapis === "undefined") {
+            hwProbe = "没有 webapis 对象 → Shaka 按 1920x1080";
+            return hwProbe;
+        }
+        var si = webapis.systeminfo, pi = webapis.productinfo, res = null;
+        if (si && si.getMaxVideoResolution) {
+            res = step("systeminfo.getMaxVideoResolution", function () { return si.getMaxVideoResolution(); });
+        } else {
+            out.push("没有 systeminfo.getMaxVideoResolution");
+            if (!pi) { out.push("没有 productinfo"); }
+            else {
+                var k8 = pi.is8KPanelSupported ? step("is8KPanelSupported", function () { return pi.is8KPanelSupported(); }) : (out.push("没有 is8KPanelSupported"), undefined);
+                var ud = !k8 && pi.isUdPanelSupported ? step("isUdPanelSupported", function () { return pi.isUdPanelSupported(); }) : undefined;
+                if (!k8 && !pi.isUdPanelSupported) { out.push("没有 isUdPanelSupported"); }
+                res = k8 ? { width: 7680, height: 4320 } : ud ? { width: 3840, height: 2160 } : null;
+            }
+        }
+        hwProbe = out.join("，") + " → Shaka 按 " + (res && res.width ? res.width + "x" + res.height : "1920x1080");
+        return hwProbe;
+    }
+
+    /* The decoder question Shaka's Tizen decodingInfo stand-in (BA()) asks:
+     * the content type plus width/height/framerate/bitrate, to
+     * MediaSource.isTypeSupported. */
+    function sizedQuestion(r) {
+        var fr = String(r.frameRate || "25"), f;
+        if (fr.indexOf("/") > 0) { f = Number(fr.split("/")[0]) / (Number(fr.split("/")[1]) || 1); } else { f = Number(fr) || 25; }
+        var q = 'video/mp4; codecs="' + r.codecs + '"; width=' + r.width + "; height=" + r.height +
+                "; framerate=" + Math.round(f * 1000) / 1000 + "; bitrate=" + r.bandwidth;
+        var a;
+        try { a = MediaSource.isTypeSupported(q) ? "是" : "否"; } catch (e) { a = "抛错"; }
+        return r.width + "x" + r.height + " " + r.codecs + "@" + Math.round(f) + " " + Math.round(r.bandwidth / 1000) + "kbps=" + a;
+    }
+
+    /* Tiers this run's player could not use (qn → height), learned when a
+     * manifest carried them and Shaka dropped them; the panel 「画质」 stops
+     * offering them. A later manifest whose same tier is kept clears it. */
+    var unusable = {}, tierToldFor = "";
+    function noteTierCap(player) {
+        var built = Mpd.builtVideos();
+        if (!built.length) { return; }
+        var variants = [];
+        try { variants = (player.getManifest() || {}).variants || []; } catch (e) { return; }
+        var present = {}, allowed = {}, i;
+        for (i = 0; i < variants.length; i++) {
+            var vs = variants[i] && variants[i].video;
+            if (!vs) { continue; }
+            var id = String(vs.originalId || vs.id);
+            present[id] = true;
+            if (variants[i].allowedByApplication !== false && variants[i].allowedByKeySystem !== false) { allowed[id] = true; }
+        }
+        var filtered = [], restricted = [], kept = null;
+        for (i = 0; i < built.length; i++) {
+            var key = String(built[i].id);
+            if (allowed[key]) { if (!kept) { kept = built[i]; } delete unusable[key]; continue; }
+            unusable[key] = built[i].height;
+            (present[key] ? restricted : filtered).push(built[i]);
+        }
+        if (!filtered.length && !restricted.length) { return; }
+        var top = built[0];
+        emit("tiercap", { dropped: filtered.concat(restricted).map(function (r) { return r.id; }), kept: kept ? kept.id : 0 });
+        var tellKey = badHostsScope + "|" + top.id + "|" + (kept ? kept.id : 0);
+        if (tellKey === tierToldFor) { return; }
+        tierToldFor = tellKey;
+        log("画质：清单最高 qn" + top.id + "（" + top.width + "x" + top.height + " " + top.codecs + "），播放器能用的最高 " +
+            (kept ? "qn" + kept.id + "（" + kept.width + "x" + kept.height + "）" : "没有") +
+            (restricted.length ? "；被硬件分辨率上限挡住 " + restricted.map(function (r) { return "qn" + r.id; }).join("/") +
+                "（" + hardwareResolutionProbe() + "）" : "") +
+            (filtered.length ? "；解码问询说不行、整条删掉 " + filtered.map(function (r) { return "qn" + r.id; }).join("/") : "") +
+            "；带尺寸问解码器：" + sizedQuestion(top));
     }
 
     function describeShakaError(e) {
@@ -3255,6 +3370,12 @@ var Player = (function () {
 
     return {
         on: function (fn) { onEvent = fn; },
+        /* qn ids this run's player dropped from a manifest that carried them
+         * (noteTierCap): the panel 「画质」 does not offer them. */
+        unusableQns: function () { return objectKeys(unusable).map(Number); },
+        /* The steps of Shaka's Tizen hardware-resolution check on this set, for
+         * --selftest (the log line only appears when a tier is dropped). */
+        hardwareProbe: hardwareResolutionProbe,
 
         /* Both renderers must use the same TV-space rectangle. Remember it
          * through a stream rebuild: reset() may recreate the AVPlay object. */

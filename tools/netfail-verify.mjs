@@ -16,6 +16,9 @@
  *     Now: one other file (avc1), then 「画面只到 5:16」 and out.
  *   - ged5b88d: a video deleted during a five-day suspend — the refetch's -404
  *     is said as that, not uploaded.
+ *   - 9aw3c885 (12-13): the unload queued by the expiry refetch's
+ *     Player.stop() raised 7003, and it exited the refetched session. Shaka's
+ *     error event now carries the load's generation (shakaLoadGen).
  *
  * Real settings.js, mpd.js and player.js with a fake Shaka, a fake clock and a
  * fake API.reachable; app.js's real handlers with the rest stubbed.
@@ -70,7 +73,7 @@ function player() {
     addEventListener(k, fn) { sh.handlers[k] = fn; }
     getNetworkingEngine() { return { registerRequestFilter() {}, registerResponseFilter() {} }; }
     load(url, at) { sh.loads.push({ at }); const r = sh.loadResults.shift(); return r ? Promise.reject(r) : Promise.resolve(); }
-    unload() { return Promise.resolve(); }
+    unload() { sh.unloads = (sh.unloads || 0) + 1; return sh.holdUnload ? new Promise((r) => { sh.releaseUnload = r; }) : Promise.resolve(); }
     retryStreaming() { sh.retries++; return true; }
     getVariantTracks() { return sh.tracks; }
     getManifest() { return sh.manifest; }
@@ -130,9 +133,9 @@ function player() {
     now = end;
     await flush();
   }
-  async function start() {
+  async function start(dash) {
     c.Player.startTiming();
-    c.Player.playDash(dashFixture(), 0);
+    c.Player.playDash(dash || dashFixture(), 0);
     await flush();
     v.currentTime = 30; v.duration = 1901;
     v.fire("playing");
@@ -288,6 +291,55 @@ function player() {
   check("short video index: avc1 once, then 「画面只到 5:16（标的时长 31:41）」 — no ladder; a full index is the old stall");
 }
 
+/* ---- 9aw3c885: the unload of a torn-down player raises 7003 — not the next session's error ---- */
+{
+  /* The set woke from a 22-hour suspend: the manifest's signatures had run out,
+   * a 1001 became 「清单已过期」, app.js refetched and called Player.stop() —
+   * and the unload that stop queued raised 7003 OBJECT_DESTROYED, which went
+   * out as 「shaka error code=7003」 and exited the refetched session. */
+  const h = player();
+  const dash = dashFixture();
+  dash.deadline = Math.floor(1_800_000_000_000 / 1000) + 400;   /* stale 300 s before it, as manifestStale */
+  dash.fetchedAt = 1_800_000_000_000;
+  await h.start(dash);
+  for (let i = 0; i < 40; i++) { h.v.currentTime += 3; h.v.fire("timeupdate"); await h.advance(3000); }
+  h.sh.handlers.error(h.err(1001, "30077", { data: [AKAM + "30077" + Q, 403, "", {}, 1] }));
+  await h.advance(10);   /* the harness answers every error with Player.stop(), as app.js does */
+  assert.deepEqual(h.errors(), ["清单已过期"]);
+  h.sh.handlers.error({ detail: { category: 7, code: 7003, severity: 2, data: [] } });
+  await h.advance(10);
+  assert.deepEqual(h.errors(), ["清单已过期"], "the 7003 went nowhere");
+  assert.ok(h.saw(/shaka code=7003 category=7 severity=2.* 来自已经拆掉（或还没开始）的那次加载，丢弃/));
+
+  /* The refetch's load queued behind an unload that has not finished: what
+   * Shaka says meanwhile is the old one's; once the new load runs, a 7003
+   * is still teardown noise, and a real critical error is the new session's. */
+  const g = player();
+  await g.start();
+  g.sh.holdUnload = true;
+  g.c.Player.stop();
+  g.c.Player.playDash(dashFixture(), 2000);
+  await g.advance(10);
+  assert.equal(g.sh.loads.length, 1, "the new load waits for the unload");
+  g.sh.handlers.error(g.err(1002, "30077"));
+  g.sh.handlers.error({ detail: { category: 7, code: 7003, severity: 2, data: [] } });
+  await g.advance(10);
+  assert.deepEqual(g.errors(), []);
+  assert.equal(g.reach.asked, 0, "the old load's 1002 did not start a network wait");
+  g.sh.holdUnload = false;
+  g.sh.releaseUnload();
+  await g.advance(10);
+  assert.equal(g.sh.loads.length, 2, "the new load ran");
+  g.sh.handlers.error({ detail: { category: 7, code: 7003, severity: 2, data: [] } });
+  await g.advance(10);
+  assert.deepEqual(g.errors(), [], "7003 during a current load is teardown noise too");
+  g.sh.handlers.error({ detail: { category: 4, code: 4001, severity: 2, data: [] } });
+  await g.advance(10);
+  assert.equal(g.errors().length, 1, "a real error of the current load still reaches app.js");
+  assert.match(g.errors()[0], /^shaka error code=4001/);
+  check("9aw3c885: 7003 from the unload after 清单已过期 is dropped; errors before the next load starts are the old one's; the new load's own errors still count");
+}
+
 /* ======== app.js ======== */
 function app() {
   const src = source("app.js");
@@ -296,13 +348,20 @@ function app() {
   const hooked = src.replace(anchor, `
     window.__netTest = {
         mint: mintStrong,
+        downgrade: downgrade,
+        feed: function (kind) { loadFeed(kind, false, 0); },
+        stubFeed: function (o) {
+            setScreen = o.setScreen; showError = o.showError;
+            markTab = function () {}; refreshHistoryIfStale = function () {};
+            renderGrid = function (items) { o.setScreen("grid " + items.length); }; tellBoot = function () {};
+        },
         setPlaying: function (p) { playing = p; },
         stub: function (o) { trouble = o.trouble; toast = o.toast; report = o.report; failOut = o.failOut; askLogin = o.askLogin; }
     };
 ` + anchor);
   let now = 1_800_000_000_000, nextId = 0;
   const timers = new Map(), nodes = new Proxy({}, { get: (t, id) => (t[id] = t[id] || { className: "", textContent: "", style: {} }) });
-  const out = { troubles: [], toasts: [], lines: [], failOuts: 0, reach: [], strong: [] };
+  const out = { troubles: [], toasts: [], lines: [], failOuts: 0, reach: [], strong: [], progPlays: [], dashAnswer: null, progStrong: null, feed: [], screens: [], errorsShown: [] };
   let handler = null;
   const sandbox = {
     window: {}, console, Math, JSON, String, Number, Array, Object, RegExp, Error, parseInt, parseFloat, isFinite,
@@ -312,16 +371,21 @@ function app() {
     document: { getElementById: (id) => nodes[id], addEventListener() {}, body: {}, querySelector: () => null },
     localStorage: { getItem: () => null, setItem() {} },
     HoldSpeed: { create: () => ({ key: () => false, begin() {}, cancel() {}, interrupt() {} }) },
-    Nav: { onKey() {}, onBack() {}, KEY: {} },
+    Nav: { onKey() {}, onBack() {}, KEY: {}, reset() {}, current: () => null },
     Player: { on(fn) { handler = fn; }, mode: () => "mse", stop() {}, timings: () => "", hasPosition: () => false, position: () => 0, startTiming() {},
-              badFilesFor: () => [] },
-    Settings: { get: (k, d) => d, set() {} },
+              badFilesFor: () => [], learnRoute() {}, pickDashVideo: () => null, playDash() {}, rate: () => 1,
+              playProgressive(url, at) { out.progPlays.push(url); } },
+    Settings: { get: (k, d) => d, set() {}, savedQnCap: () => 120 },
     Diag: { record() {}, priv: (v) => v, plain: (v) => v, incident() {} },
     Auth: { accessKey: () => "k", isLoggedIn: () => true },
     API: {
       strongProgress: () => "",
       reachable(cb, ms) { const up = out.reach.shift(); out.reachTimeout = ms; sandbox.setTimeout(() => cb(up, up ? "HTTP 200" : "HTTP 0", 40), 40); },
       playurlDashStrong(aid, cid, qn, ok, fail) { const r = out.strong.shift(); sandbox.setTimeout(() => (r.ok ? ok({ strong: true }) : fail(r.why)), r.after); },
+      playurlDash(bvid, cid, qn, ok, fail) { sandbox.setTimeout(() => fail(out.dashAnswer || "no dash streams"), 50); },
+      playurlProgressiveStrong(aid, cid, qn, ok, fail) { out.progStrongAsked = aid; const r = out.progStrong; sandbox.setTimeout(() => (r && r.ok ? ok(r.ok) : fail((r && r.why) || "app 端点也没有单文件")), 60); },
+      view(bvid, ok) { sandbox.setTimeout(() => ok({ aid: 0 }), 10); },
+      recommended(page, ok, fail) { const r = out.feed.shift(); sandbox.setTimeout(() => (r.ok ? ok([{ bvid: "BV1" }]) : fail(r.why)), r.after); },
     },
     REPORT_TO: "",
   };
@@ -410,6 +474,82 @@ function app() {
   assert.ok(a.out.lines.some((l) => /不算出事（稿件没了）：BV1x t 重取播放地址答 -404/.test(l)));
   assert.equal(a.out.failOuts, 3);
   check("app.js: offline and short-file exits are final (no restart, no durl); a -404 on refetch is 「稿件没了」, not uploaded");
+}
+
+/* ---- nstyr8q8: a single-file-only video refused under the web token ---- */
+{
+  /* An old upload bilibili serves only as one file (qn=16): AVPlay's 403,
+   * no DASH from the fallback. The strong token's single file is asked once
+   * and played; when there is none, the screen says what happened in Chinese
+   * — not 「播放失败：no dash streams」. */
+  const a = app();
+  const s1 = { cid: 9, route: "progressive", canDowngrade: true, detail: { bvid: "BV1old", aid: 77, title: "t", cid: 9 }, urls: ["http://x/1.mp4"] };
+  a.T.setPlaying(s1);
+  a.out.progStrong = { ok: { url: "http://strong/1.mp4", urls: ["http://strong/1.mp4"], quality: 16, accept: [16] } };
+  a.T.downgrade("probe 403");
+  a.advance(500);
+  assert.equal(a.out.progStrongAsked, 77);
+  assert.deepEqual(a.out.progPlays, ["http://strong/1.mp4"], "the strong single file is played");
+  assert.equal(a.out.failOuts, 0);
+  assert.ok(a.out.lines.some((l) => /单文件被拒（probe 403）、也没有 DASH：问 app 端点要强令牌的单文件/.test(l)));
+  assert.ok(a.out.lines.some((l) => /强令牌单文件 qn=16 accept=16，走 AVPlay/.test(l)));
+
+  const b = app();
+  const s2 = { cid: 9, route: "progressive", canDowngrade: true, detail: { bvid: "BV1old", aid: 77, title: "t", cid: 9, upowerOnly: false }, urls: ["http://x/1.mp4"] };
+  b.T.setPlaying(s2);
+  b.out.progStrong = { why: "app 端点也没有单文件" };
+  b.T.downgrade("probe 403");
+  b.advance(5000);
+  assert.deepEqual(b.out.progPlays, []);
+  assert.deepEqual(b.out.troubles, ["这个视频 B 站只给了单个文件，而那个文件被服务器拒绝了（403）——过几分钟再试，或者换一个视频"]);
+  assert.equal(b.out.failOuts, 1);
+  assert.ok(!b.out.troubles.some((t) => /no dash streams/.test(t)));
+  check("nstyr8q8: single file refused, no DASH → the strong token's single file once; none → a Chinese exit, not 「no dash streams」");
+}
+
+/* ---- ey3h266y: a cold start whose first answers are a slow HTTP 0 ---- */
+{
+  /* Every request answered HTTP 0 after ~11 s and the error page came up at
+   * once — only a quick failure was asked again; the upload eight seconds
+   * later connected. Now a slow one asks whether bilibili answers. */
+  const a = app();
+  a.T.stubFeed({ setScreen: (h) => a.out.screens.push(h), showError: (m) => a.out.errorsShown.push(m) });
+  /* Slow HTTP 0, bilibili does not answer (yet): the quick-failure waits. Then it comes. */
+  a.out.feed = [{ why: "HTTP 0", after: 11000 }, { ok: true, after: 300 }];
+  a.out.reach = [false];
+  a.T.feed("rcmd");
+  a.advance(11000 + 40 + 2000 + 400);
+  assert.deepEqual(a.out.errorsShown, [], "no error page");
+  assert.ok(a.out.lines.some((l) => /rcmd 连不上（HTTP 0，吊了 11000ms），B 站接口也没答（HTTP 0），2 秒后自动重来（第 1 次）/.test(l)), a.out.lines.join(" | "));
+  assert.equal(a.out.feed.length, 0, "asked again");
+  /* Slow HTTP 0 and bilibili answers: again at once. */
+  const b = app();
+  b.T.stubFeed({ setScreen: (h) => b.out.screens.push(h), showError: (m) => b.out.errorsShown.push(m) });
+  b.out.feed = [{ why: "HTTP 0", after: 11000 }, { ok: true, after: 300 }];
+  b.out.reach = [true];
+  b.T.feed("rcmd");
+  b.advance(11000 + 40 + 400);
+  assert.equal(b.out.feed.length, 0);
+  assert.ok(b.out.lines.some((l) => /B 站接口答了（HTTP 200，40ms），马上重来（第 1 次）/.test(l)));
+  assert.deepEqual(b.out.errorsShown, []);
+  /* Slow every time: the 25 s budget ends it on the error page, as before. */
+  const c2 = app();
+  c2.T.stubFeed({ setScreen: (h) => c2.out.screens.push(h), showError: (m) => c2.out.errorsShown.push(m) });
+  c2.out.feed = [{ why: "HTTP 0", after: 11000 }, { why: "HTTP 0", after: 11000 }, { why: "HTTP 0", after: 11000 }];
+  c2.out.reach = [false, false, false];
+  c2.T.feed("rcmd");
+  c2.advance(60000);
+  assert.deepEqual(c2.out.errorsShown, ["连不上 B 站，检查一下电视的网络（HTTP 0）"]);
+  assert.equal(c2.out.feed.length, 1, "two attempts inside the budget, not three: " + c2.out.lines.join(" | "));
+  /* A quick HTTP 0 keeps its own path: no reachability question. */
+  const d = app();
+  d.T.stubFeed({ setScreen: (h) => d.out.screens.push(h), showError: (m) => d.out.errorsShown.push(m) });
+  d.out.feed = [{ why: "HTTP 0", after: 300 }, { ok: true, after: 300 }];
+  d.T.feed("rcmd");
+  d.advance(3000);
+  assert.ok(d.out.lines.some((l) => /rcmd 连不上（HTTP 0），2 秒后自动重来（第 1 次）/.test(l)));
+  assert.equal(d.out.reachTimeout, undefined, "not asked");
+  check("ey3h266y: a slow HTTP 0 at cold start asks reachability — answers → again at once, silent → the same waits, 25 s budget; a quick one as before");
 }
 
 console.log(`net-failure: all ${checks} checks passed`);
