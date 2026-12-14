@@ -47,6 +47,7 @@ node "$ROOT/tools/nav-verify.mjs" || { echo "  remote navigation regressed"; exi
 node "$ROOT/tools/hold-speed-verify.mjs" || { echo "  temporary hold speed regressed"; exit 1; }
 node "$ROOT/tools/pgc-verify.mjs" || exit 1
 node "$ROOT/tools/episode-nav-verify.mjs" || { echo "  episode shortcuts regressed"; exit 1; }
+node "$ROOT/tools/autonext-verify.mjs" >/dev/null || { echo "  autoplay of the next part / episode regressed (node tools/autonext-verify.mjs)"; exit 1; }
 node "$ROOT/tools/subtitle-controls-verify.mjs" || exit 1
 node "$ROOT/tools/video-quality-verify.mjs" || exit 1
 # Tizen 5.5 has no flex gap. A new gap without its fallback looks fine on any

@@ -779,6 +779,11 @@ var SelfTest = (function () {
          * on the television once. */
         ["跳到片尾，让视频自己播完", 800, function () {
             if (typeof window.__stNearEnd !== "function") { return "没有 __stNearEnd 这个入口"; }
+            /* These steps are about the chooser and its countdown. A part, or
+             * an episode of a 合集, goes straight on to the next one (#25) —
+             * held up here so the run does not depend on what the feed handed
+             * it; going straight on has its own block (自动连播：…). */
+            window.__stSeriesChooser = true;
             return window.__stNearEnd() ? null : "拿不到时长，跳不过去";
         }],
         /* OK held across the end (11-17): the next one is looked up in two
@@ -903,6 +908,7 @@ var SelfTest = (function () {
         }],
         ["返回键从即将播放界面退出", 900, function () { key(KEY.RETURN); return null; }],
         ["即将播放界面收干净了", 700, function () {
+            window.__stSeriesChooser = false;
             if (visible("nextup")) { return "即将播放界面没有收起来"; }
             /* If autoplay won the race anyway, the run is now inside the next
              * video and every later step would fail about a screen nobody is
@@ -1943,6 +1949,7 @@ var SelfTest = (function () {
                 return null;
             }
             Player.test.shortEnd(0.5);
+            window.__stSeriesChooser = true;   /* the next step waits for the chooser */
             return window.__stNearEnd() ? null : "拿不到时长，跳不过去";
         }, 30000, function () { Diag.incident = probe.se.was; return "30 秒了还没出画面"; }],
         /* The press that leaves is made in the call that finds the screen, so
@@ -1961,6 +1968,7 @@ var SelfTest = (function () {
             return "30 秒了还没出即将播放（播放器 " + (Player.mode() || "没了") + "）";
         }],
         ["片尾：回到首页", 900, function () {
+            window.__stSeriesChooser = false;
             if (!probe.se) { return null; }
             if (visible("nextup")) { return "即将播放界面没有收起来"; }
             if (!visible("shell")) {
@@ -1969,6 +1977,98 @@ var SelfTest = (function () {
             }
             return null;
         }],
+
+        /* #25 (12-14): a part, or an episode of a 合集, goes straight on to the
+         * next one when it ends — no 「即将播放」, no countdown — and the next
+         * one was prefetched in this one's last 20 seconds. That needs a video
+         * with a next one, which the feed's first card seldom is: the 推荐 cards
+         * are looked up one at a time (view, a second apart) for parts or a
+         * 合集, and the first part / first episode is played, which always has
+         * a next. Twelve seconds from the end, so the prefetch has its window. */
+        ["自动连播：在推荐里找一个分 P 或合集的视频", 600, function () {
+            window.__stSeriesChooser = false;
+            if (!probe.sq) {
+                if (!visible("shell")) { return "不在首页（上一步没退出播放）"; }
+                probe.sq = Settings.get("autoplayNext", true) !== true ? { skip: "设置里自动连播关着" }
+                    : { i: 0, last: 0, busy: false, items: (window.__stItems || []).slice(0, 12) };
+            }
+            var sq = probe.sq;
+            if (sq.pick) { return null; }
+            if (!sq.skip && !sq.busy && sq.i >= sq.items.length) {
+                sq.skip = "推荐前 " + sq.items.length + " 个都不分 P、也不在合集里";
+            }
+            if (sq.skip) { post("自动连播：跳过（" + sq.skip + "）"); return null; }
+            if (sq.busy || new Date().getTime() - sq.last < 1000) { return WAIT; }
+            var v = sq.items[sq.i++];
+            if (!v || !v.bvid || v.epId) { return WAIT; }
+            sq.busy = true;
+            sq.last = new Date().getTime();
+            API.view(v.bvid, function (d) {
+                sq.busy = false;
+                var eps = d.season && d.season.episodes;
+                if (d.pages && d.pages.length > 1 && d.pages[0].cid) {
+                    sq.pick = { detail: d, cid: d.pages[0].cid, kind: "分 P（共 " + d.pages.length + " P）" };
+                } else if (eps && eps.length > 1) {
+                    /* The 合集's first episode, carrying the 合集 so its next
+                     * one is known before view() fills the rest in. */
+                    var ep = eps[0];
+                    sq.pick = { detail: { bvid: ep.bvid, aid: ep.aid, cid: ep.cid, title: ep.title, pic: ep.pic,
+                                          duration: ep.duration, author: d.author, mid: d.mid, face: d.face,
+                                          desc: "", pages: [], season: d.season },
+                                cid: ep.cid, kind: "合集（共 " + eps.length + " 集）" };
+                }
+            }, function () { sq.busy = false; });
+            return WAIT;
+        }, 40000, "40 秒了还没问完推荐里的视频"],
+        ["自动连播：从第一段放起", 600, function () {
+            var sq = probe.sq;
+            if (!sq || !sq.pick) { return null; }
+            post("自动连播：" + sq.pick.kind + "，从第一段放起");
+            /* Not into this set's history: a later run would resume at the
+             * part this one went on to. */
+            window.__stNoHistory = true;
+            window.__stPlayFrom(sq.pick.detail, sq.pick.cid);
+            return null;
+        }],
+        ["自动连播：出画面、知道下一段是哪个，跳到离片尾 12 秒", 1000, function () {
+            var sq = probe.sq;
+            if (!sq || !sq.pick) { return null; }
+            if (visible("shell")) { return "没有进入播放"; }
+            if (visible("player-loading") || !Player.durationMs()) { return WAIT; }
+            /* The parts and the 合集 arrive with the deferred view(). */
+            var nx = window.__stSeriesNext();
+            if (!nx) { return WAIT; }
+            sq.next = nx;
+            sq.from = window.__stPlayingIds();
+            return window.__stNearEnd(12000) ? null : "拿不到时长，跳不过去";
+        }, 25000, "25 秒了还没出画面，或者还不知道下一段是哪个"],
+        ["自动连播：播完直接放下一段，没有「即将播放」，用上了片尾的预取", 1000, function () {
+            var sq = probe.sq;
+            if (!sq || !sq.pick) { return null; }
+            if (visible("nextup")) { return "播完出了「即将播放」界面，没有直接接着放"; }
+            if (visible("shell")) { return "播完退回了网格"; }
+            var now = window.__stPlayingIds();
+            if (!now || now.cid === sq.from.cid || visible("player-loading")) { return WAIT; }
+            if (now.cid !== sq.next.cid) { return "接着放的不是下一段（cid " + now.cid + "，应当是 " + sq.next.cid + "）"; }
+            var asked = window.__stSeriesAsked();
+            post("自动连播：直接接上了下一段（" + sq.next.kind + "），" +
+                 (now.pre ? "用上了片尾的预取" : asked && asked.cid === now.cid ? "片尾预取了却没用上" : "片尾没有预取"));
+            if (!now.pre) {
+                return asked && asked.cid === now.cid ? "片尾预取了下一段，开播时却没用上"
+                    : "片尾 20 秒里没有预取下一段（播放器：" + (Player.steadyWhy() || "稳") + "）";
+            }
+            return null;
+        }, 40000, "40 秒了下一段还没放起来"],
+        ["自动连播：退出播放", 600, function () {
+            if (!probe.sq || !probe.sq.pick) { return null; }
+            if (!visible("shell")) { key(KEY.RETURN); }
+            setTimeout(function () { window.__stNoHistory = false; }, 2000);
+            return null;
+        }],
+        ["自动连播：回到首页", 900, function () {
+            if (!probe.sq || !probe.sq.pick) { return null; }
+            return visible("shell") ? null : WAIT;
+        }, 8000, "退出播放之后没有回到浏览界面"],
 
         /* 10-27 (a set on no account): the durl failed before any picture, the
          * viewer pressed right twice on the black screen, and the failure was

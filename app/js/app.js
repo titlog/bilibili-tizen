@@ -2726,10 +2726,10 @@
      * television on 08-15 without ever having run there, which is the one thing
      * this repository keeps promising not to do, so it gets a way in: jump to
      * four seconds from the end and let the real `ended` event do the rest. */
-    window.__stNearEnd = function () {
+    window.__stNearEnd = function (fromEndMs) {
         var d = Player.durationMs();
         if (!d) { return false; }
-        Player.seekTo(Math.max(0, d - 4000));
+        Player.seekTo(Math.max(0, d - (fromEndMs || 4000)));
         return true;
     };
 
@@ -2789,8 +2789,19 @@
     window.__stRecallRefusal = function (at) { webRefusedAt = at; };
     /* The video playing, for the selftest's one forced write through the frame. */
     window.__stPlayingIds = function () {
-        return playing && playing.detail ? { aid: playing.detail.aid || 0, cid: playing.cid || 0 } : null;
+        return playing && playing.detail ? { aid: playing.detail.aid || 0, cid: playing.cid || 0,
+                                             pre: !!playing.prefetchTaken } : null;
     };
+    /* #25: what autoplay goes straight on to from here (null: nothing), and
+     * what the last 20 seconds of a part last prefetched. */
+    window.__stSeriesNext = function () {
+        var sn = playing && playing.detail && seriesNext(playing.detail, playing.cid);
+        return sn ? { kind: sn.series, bvid: sn.detail.bvid, cid: sn.cid } : null;
+    };
+    window.__stSeriesAsked = function () { return seriesAsked; };
+    /* A given part, past resumeCid: a part list opened from a card goes to
+     * the part this set last watched, which may be the last one. */
+    window.__stPlayFrom = function (detail, cid) { play(detail, cid); };
     /* The panel's three buttons: what was read, without pressing anything. */
     window.__stPanelActs = function () {
         return pa ? { loaded: pa.loaded, loading: pa.loading, liked: pa.liked, coins: pa.coins,
@@ -4659,7 +4670,7 @@
     }
 
     function warmCdn(e, dash) {
-        if (!prefetchAllowed() || !dash) { return; }
+        if (!(prefetchAllowed() || (e.nearEnd && playing && Player.steady())) || !dash) { return; }
         var first = Mpd.peek(dash, qnCapFor(e.bvid));
         var reps = [["视频", first.video], ["音频", first.audio]];
         var now = new Date().getTime();
@@ -4714,8 +4725,12 @@
         });
     }
 
-    function prefetchCard(v, eager) {
-        if (!v || v.epId || v.seasonId || !v.bvid || !v.cid || !prefetchAllowed()) { return; }
+    /* `nearEnd`: the next part asked about in this one's last 20 seconds
+     * (prefetchSeriesNext) — while playing, so it goes by Player.steady()
+     * rather than prefetchAllowed()'s open panel. */
+    function prefetchCard(v, eager, nearEnd) {
+        if (!v || v.epId || v.seasonId || !v.bvid || !v.cid ||
+                !(nearEnd ? Player.steady() : prefetchAllowed())) { return; }
         var now = new Date().getTime();
         var wait = PREFETCH_GAP - (now - lastPrefetchAt);
         var key = prefetchKey(v.bvid, v.cid);
@@ -4730,10 +4745,13 @@
             /* One pending prefetch at a time: without the clear, the dwell
              * timer set by the same focus move could no longer be cancelled. */
             clearTimeout(prefetchTimer);
-            prefetchTimer = setTimeout(function () { prefetchCard(v, eager); }, wait);
+            prefetchTimer = setTimeout(function () { prefetchCard(v, eager, nearEnd); }, wait);
             return;
         }
-        if (v.bvid === justPlayed) { lastSkip = { bvid: v.bvid, why: "刚播过" }; return; }
+        /* The ring back on the card of the video just left — not the next part
+         * of it, which has the same bvid: the chooser's queued P2 was turned
+         * away here as 「刚播过」 from the day the chooser prefetched (#25). */
+        if (v.bvid === justPlayed && !eager && !nearEnd) { lastSkip = { bvid: v.bvid, why: "刚播过" }; return; }
         while (prefetchTimes.length && now - prefetchTimes[0] > 60000) { prefetchTimes.shift(); }
         if (prefetchTimes.length >= PREFETCH_PER_MIN) {
             lastSkip = { bvid: v.bvid, why: "撞了每分钟 " + PREFETCH_PER_MIN + " 次的上限" };
@@ -4747,7 +4765,8 @@
         /* `eager`: the chooser screen's queued video, which is about to play
          * unless the viewer stops it — a web-token 403 in its warm-up starts
          * the strong-token mint right there, inside the countdown. */
-        var e = { at: now, aid: v.aid || 0, bvid: v.bvid, cid: v.cid, eager: !!eager, qn: qnCapFor(v.bvid) };
+        var e = { at: now, aid: v.aid || 0, bvid: v.bvid, cid: v.cid, eager: !!eager, nearEnd: !!nearEnd,
+                  qn: qnCapFor(v.bvid) };
         e.dash = prefetchSlot(function (ok, fail) { API.playurlDash(bvid, cid, e.qn, ok, fail); });
         e.prog = prefetchSlot(function (ok, fail) { API.playurlProgressive(bvid, cid, e.qn, ok, fail); });
         e.resume = prefetchSlot(function (ok, fail) { API.playerV2(bvid, cid, ok, fail); });
@@ -5980,6 +5999,25 @@
     var nextTimer = null;
     var playedInChain = {};     /* stops a chain of autoplays circling back */
 
+    /* The next part, then the next episode of the 合集 (or the 番剧), before
+     * anything the recommender thinks of: the uploader numbered them for a
+     * reason (2026-10-18). The 合集 only once the parts have run out — an
+     * episode can itself have parts. The panel's 下一集 asks the same function
+     * (episode-nav.js, PR #9), so the two cannot disagree. `series` says which
+     * of the three it is; autoplay goes straight on to any of them (#25). */
+    function seriesNext(d, cid) {
+        var adj = EpisodeNav.adjacent(d, cid, 1);
+        if (!adj) { return null; }
+        if (adj.kind === "part") {
+            return { detail: d, cid: adj.cid, title: "P" + (adj.index + 1) + "  " + d.pages[adj.index].part,
+                     series: "part" };
+        }
+        var ep = d.season.episodes[adj.index];
+        return { detail: d.epId ? pgcEpisodeDetail(d.season, ep) : seasonEpisodeDetail(ep), cid: ep.cid,
+                 title: (d.epId ? "正片第 " : "合集第 ") + (adj.index + 1) + " 集  " + ep.title,
+                 series: d.epId ? "pgc" : "season" };
+    }
+
     /* What follows the video that just finished. A multi-part upload continues
      * with its own next part — jumping to an unrelated recommendation halfway
      * through a tutorial series is not what anyone means by "next". Otherwise
@@ -5988,22 +6026,8 @@
         if (!playing) { cb(null); return; }
         var d = playing.detail, cid = playing.cid;
 
-        /* The next part, then the next episode of the 合集, before anything
-         * the recommender thinks of: the uploader numbered them for a reason
-         * (2026-10-18). The 合集 only once the parts have run out — an episode
-         * can itself have parts. The panel's 下一集 asks the same function
-         * (episode-nav.js, PR #9), so the two cannot disagree. */
-        var adj = EpisodeNav.adjacent(d, cid, 1);
-        if (adj && adj.kind === "part") {
-            cb({ detail: d, cid: adj.cid, title: "P" + (adj.index + 1) + "  " + d.pages[adj.index].part });
-            return;
-        }
-        if (adj) {
-            var ep = d.season.episodes[adj.index];
-            cb({ detail: d.epId ? pgcEpisodeDetail(d.season, ep) : seasonEpisodeDetail(ep), cid: ep.cid,
-                 title: (d.epId ? "正片第 " : "合集第 ") + (adj.index + 1) + " 集  " + ep.title });
-            return;
-        }
+        var sn = seriesNext(d, cid);
+        if (sn) { cb(sn); return; }
 
         if (d.epId) { cb(null); return; }
 
@@ -7289,6 +7313,40 @@
     var AUTOPLAY_UNATTENDED = 100;
     var autoplaysSinceKey = 0;
 
+    /* Whether `next` starts without the chooser (#25, beginAutoNext). The
+     * selftest's end-of-video steps test the chooser and its countdown on
+     * whatever the feed hands them, which may be a part: they hold it up with
+     * __stSeriesChooser, and test going straight on in a block of their own. */
+    function straightOn(next) {
+        return !!(next && next.series) && autoNextEnabled() &&
+            autoplaysSinceKey < AUTOPLAY_UNATTENDED && !window.__stSeriesChooser;
+    }
+
+    /* #25: with no countdown, nothing asks about the next part while the
+     * viewer waits (the chooser's `eager` prefetch), and every part paid the
+     * cold start. So it is asked about in this one's last 20 seconds — by then
+     * the rest of this file is in the buffer and the link is idle (Player.steady
+     * counts that), and the answer is what play() takes: playurl, player/v2 and
+     * the headers of the two files it opens first. Once a session, and only
+     * when the next one will start by itself. Not for 番剧: play() takes no
+     * prefetch for an epId. */
+    var SERIES_PREFETCH_MS = 20000;
+    var seriesAsked = null;   /* the last one sent: {bvid, cid}, for the selftest */
+    function prefetchSeriesNext(pos, dur) {
+        if (!playing || playing.seriesAsked || !playing.detail || playing.detail.epId ||
+                !dur || scrub || viewerPaused || liveRoom) { return; }
+        var left = dur - pos;
+        if (left > SERIES_PREFETCH_MS || left < 1000) { return; }
+        if (!autoNextEnabled() || autoplaysSinceKey >= AUTOPLAY_UNATTENDED || !Player.steady()) { return; }
+        var sn = seriesNext(playing.detail, playing.cid);
+        if (!sn) { return; }   /* the parts and the 合集 come with view(), which may still be on its way */
+        playing.seriesAsked = true;
+        seriesAsked = { bvid: sn.detail.bvid, cid: sn.cid };
+        report("prefetch", "片尾还剩 " + Math.round(left / 1000) + " 秒，预取" +
+               (sn.series === "part" ? "下一 P" : "合集下一集") + " " + sn.detail.bvid + " cid " + sn.cid);
+        prefetchCard({ bvid: sn.detail.bvid, cid: sn.cid, aid: sn.detail.aid || 0 }, false, true);
+    }
+
     function beginAutoNext() {
         /* The keys stay the player's while the next one is looked up (two
          * round trips): an OK still held across the end must not pause then. */
@@ -7333,6 +7391,24 @@
              * just been finished. The session carries the part that ended. */
             next.from = finished;
             pendingNext = next;
+            /* #25 (2026-12-14): the next part, or the next episode of the 合集 /
+             * 番剧, starts the moment this one ends — no chooser, no countdown.
+             * An upload cut into five-minute parts otherwise stopped on this
+             * screen every five minutes, waiting out eight seconds or a press;
+             * the web player and the phone app go straight on. The countdown
+             * stays for a recommendation, which the viewer may well not want.
+             * 自动连播 off still stops here with no countdown, and so does the
+             * all-night limit. Its prefetch was sent in the last 20 seconds of
+             * this one (prefetchSeriesNext), since there is no countdown now to
+             * send it in. */
+            if (straightOn(next)) {
+                autoplaysSinceKey++;
+                report("player", "自动连播：直接接着放" +
+                       (next.series === "part" ? "下一 P" : next.series === "pgc" ? "番剧下一集" : "合集下一集") +
+                       "，不倒计时");
+                playNext();
+                return;
+            }
             el("playerui").className = "hidden";
             el("nextup-title").textContent = next.title;
             /* The uploader of the video that just ended — the one the viewer
@@ -7784,6 +7860,7 @@
          * failed is asked again rather than trusted — the prefetch must never
          * be a way to fail that pressing the button afresh would not be. */
         var pre = detail.epId ? null : takePrefetch(detail.bvid, cid);
+        playing.prefetchTaken = !!pre;
         justPlayed = detail.bvid;
         function ask(slot, fetcher, onOk, onFail) {
             if (!slot) { fetcher(onOk, onFail); return; }
@@ -8839,6 +8916,7 @@
             }
             reportProgress(Math.floor(data.position / 1000), false,
                            Math.floor(lastKnownDuration / 1000));
+            prefetchSeriesNext(data.position, data.duration);
             /* While scrubbing the bar belongs to the scrub head, not the clock. */
             if (scrub) { return; }
             el("player-pos").textContent = fmt(data.position);

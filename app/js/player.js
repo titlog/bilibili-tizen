@@ -2698,9 +2698,17 @@ var Player = (function () {
         if (incidentAt) {
             return "自救后还没稳够一分钟（" + Math.round((new Date().getTime() - incidentAt) / 1000) + "s）";
         }
-        var ahead = 0;
-        try { ahead = bufferedAhead(el("html5-video")); } catch (e) {}
-        return ahead >= 20 ? "" : "前方缓冲只有 " + ahead.toFixed(1) + "s";
+        var ahead = 0, left = Infinity;
+        try {
+            var v = el("html5-video");
+            ahead = bufferedAhead(v);
+            if (v.duration > 0 && isFinite(v.duration)) { left = v.duration - v.currentTime; }
+        } catch (e) {}
+        /* The rest of the file in the buffer is as steady as it gets: the last
+         * 20 seconds can never have 20 ahead, and they are when the next part
+         * is prefetched (#25, app.js prefetchSeriesNext). */
+        if (ahead >= 20 || (ahead > 0 && ahead >= left - 1.5)) { return ""; }
+        return "前方缓冲只有 " + ahead.toFixed(1) + "s";
     }
 
     function playDashWithShaka(dash, startMs, isRetry, prefer, capId) {
