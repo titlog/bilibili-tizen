@@ -13,14 +13,15 @@
  * exception is a set back from half an hour or more asleep, at a moment the
  * screen gets redrawn from scratch anyway (applyWhenOnline, called by app.js):
  * then, once the network answers, the page reloads into the downloaded
- * version. Checked a
- * minute after every launch (boot-time fetches lose races to the player —
- * measured here, see CLAUDE.md), not while something is playing unless it has
- * been playing for an hour (BUSY_MAX: then the manifest is asked, and a bundle
- * it names waits for a pause or the end of the video); while the app stays
- * open, every six hours — sooner after a check that failed (waitAfter) — and
- * a minute after it comes back from the background if the last check is over
+ * version. Checked a minute after every launch (boot-time fetches lose races
+ * to the player — measured here, see CLAUDE.md); while the app stays open,
+ * every six hours — sooner after a check that failed (waitAfter) — and a
+ * minute after it comes back from the background if the last check is over
  * an hour old.
+ *
+ * 开着视频时（2026-12-20 起）：开机 / 醒来的第一次检查照查，只问清单，它说的
+ * 新版本等暂停或退出视频再下载（`owed`；回到网格时 app.js 叫 idle()）；之后每
+ * 六小时那次开着视频就推后，连着开满一小时（BUSY_MAX）只问清单。见 due()。
  *
  * This file is part of every bundle, so the checking logic itself can be fixed
  * by an update; boot.js and the key cannot. tools/update-verify.mjs runs the
@@ -47,6 +48,8 @@ var Update = (function () {
      * size on the main thread) waits until the viewer pauses or leaves the
      * video (`owed`, asked every OWED_EVERY). */
     var BUSY_MAX = 60 * 60000, OWED_EVERY = 2 * 60000;
+    /* idle()：网格画回来、进度上报发出去之后再做。 */
+    var IDLE_DELAY = 5000;
     var RETRY = 15 * 60000;              /* after a failed check; doubles per failure in a row */
     var WAKE_GAP = 3600 * 1000;          /* back from the background: check again if the last one is older */
     var TIMEOUT = 20000;
@@ -61,6 +64,7 @@ var Update = (function () {
     var owed = "";       /* a version the manifest named while a video played */
     var timer = 0;
     var checking = false;
+    var inited = false;  /* init() 跑过：自测构建从不调它 */
     var lastError = "";
 
     function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -406,9 +410,15 @@ var Update = (function () {
 
     function tick() {
         if (!enabled()) { return; }
-        var d = due(busy(), busySince, owed, now());
+        var d = due(busy(), busySince, owed, now(), firstOfRun);
         busySince = d.busySince;
-        if (d.wait) { schedule(d.wait); return; }
+        if (d.wait) {
+            /* 推后了说一句，每次运行一次：以前一台从不检查的电视一行都不留
+             * （2026-12-20，NQ5G：14 天、四次启动，一个字都没有）。 */
+            if (d.defer && !toldDefer) { toldDefer = true; report("update", d.defer); }
+            schedule(d.wait);
+            return;
+        }
         if (d.note) { report("update", d.note); }
         if (!firstOfRun && !owed) {
             var wait = waitAfter(parse(get(K_LAST)), now());
@@ -418,17 +428,27 @@ var Update = (function () {
         busySince = 0;
         check(false, rearm);
     }
-    /* What a tick does about playback, pure so update-verify can run it:
-     * {wait} to come back later, or go ahead (with a line to log). A version
-     * owed waits only for "playing"; anything else waits for an idle set
-     * until BUSY_MAX of it. */
-    function due(b, since, owedV, t) {
+    var toldDefer = false;
+    /* 一次节拍碰上播放时怎么办，写成纯函数好让 update-verify 跑：{wait} 过一会儿
+     * 再来，或者照查（带一行要记的）。欠着的版本只等 "playing"。
+     *
+     * 开机 / 醒来的第一次检查（`first`）开着视频也查（2026-12-20）：check() 只问
+     * 清单（1 KB），有新版本记成欠着，等观众暂停或退出视频再下载（check()，以及
+     * 回到网格时 app.js 叫的 idle()）。以前每个碰上视频的节拍都再等十分钟，开机
+     * 一分钟内就开播、一个接一个看、不到 BUSY_MAX 就关的，一次都查不到：
+     * NQ5G-V7VN 四次启动两次醒来，14 天停在 1.6.4；TSZA-NYQA 多挨了五天 1.6.7
+     * 已经修好的 1.1 秒开面板，直到观众自己按「现在检查」。之后每六小时那次照旧
+     * 等电视空着，最多等 BUSY_MAX。 */
+    function due(b, since, owedV, t, first) {
         if (owedV) {
             return b === "playing" ? { wait: OWED_EVERY, busySince: since } : { busySince: 0, note: "" };
         }
-        if (!b) { return { busySince: 0 }; }
+        if (!b || first) { return { busySince: 0 }; }
         since = since || t;
-        if (t - since < BUSY_MAX) { return { wait: BUSY_RETRY, busySince: since }; }
+        if (t - since < BUSY_MAX) {
+            return { wait: BUSY_RETRY, busySince: since,
+                     defer: "该查更新了，可视频开着：退出视频时再查，一直开着就等满一小时只查清单（这次运行只说这一次）" };
+        }
         return { busySince: since, note: "视频开了 " + Math.round((t - since) / 60000) + " 分钟还开着，先只查清单（有新版本的话等暂停或放完再下载）" };
     }
 
@@ -444,6 +464,7 @@ var Update = (function () {
             if (opts.busy) {
                 busy = function () { var b = opts.busy(); return b === true ? "playing" : b || ""; };
             }
+            inited = true;
             var info = Boot.info(), sub = !!subtle();
             report("update", "这次跑的是" + (info.running === info.packaged ? "安装包 " + info.packaged : "更新 " + info.running + "（安装包 " + info.packaged + "）") +
                    (info.note ? "；" + info.note : "") + "；自动更新" + (enabled() ? "开" : "关") +
@@ -462,6 +483,14 @@ var Update = (function () {
             if (last && last.at && now() - last.at < WAKE_GAP) { return; }
             firstOfRun = true;
             schedule(FIRST_DELAY);
+        },
+        /* 观众退出视频（或直播间）回到网格时 app.js 叫它（2026-12-20）：播放推后的
+         * 东西 —— 欠着的版本，或者还在等电视空着的那次检查 —— 几秒后就做，不等
+         * 两分钟 / 十分钟的节拍（那时常常已经开了下一个视频）。什么都没推后就
+         * 什么都不做；没 init() 过的（自测构建）也不做。 */
+        idle: function () {
+            if (!inited || !enabled() || checking || (!owed && !busySince)) { return; }
+            schedule(IDLE_DELAY);
         },
         /* A downloaded version waiting for a launch, and taking it into use
          * now (see RELOAD_AWAY). */
@@ -486,6 +515,6 @@ var Update = (function () {
         },
         _test: { verifySignature: verifySignature, sha256Hex: sha256Hex, judge: judge, readManifest: readManifest, readBundle: readBundle,
                  record: record, waitAfter: waitAfter, due: due, RETRY: RETRY, EVERY: EVERY, WAKE_GAP: WAKE_GAP,
-                 BUSY_MAX: BUSY_MAX, BUSY_RETRY: BUSY_RETRY, OWED_EVERY: OWED_EVERY }
+                 BUSY_MAX: BUSY_MAX, BUSY_RETRY: BUSY_RETRY, OWED_EVERY: OWED_EVERY, IDLE_DELAY: IDLE_DELAY }
     };
 })();

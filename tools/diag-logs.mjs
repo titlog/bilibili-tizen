@@ -2,7 +2,7 @@
  *
  *   node tools/diag-logs.mjs                     the latest 30 uploads, newest first
  *   node tools/diag-logs.mjs --device K7QM-3XTA  one television (the code 设置 shows)
- *   node tools/diag-logs.mjs --app douyin-tizen  one app
+ *   node tools/diag-logs.mjs --app douyin        one app（写 douyin-tizen 也行）
  *   node tools/diag-logs.mjs <id>                one upload, every line
  *
  * The read token lives outside the repository: ~/.bilibili-tizen-diag-token
@@ -43,7 +43,9 @@ const skew = (r) => {
   return Math.abs(s) > 120 ? `  电视时钟${s > 0 ? "快" : "慢"} ${Math.abs(s)} 秒` : "";
 };
 
-const id = args.find((a) => /^[a-z2-9]{8}$/.test(a));
+/* 选项的值不算编号：「bilibili」正好是八个能当上传编号的字母，`--app bilibili`
+ * 以前去取编号为 bilibili 的那份（HTTP 404）。 */
+const id = args.find((a, i) => /^[a-z2-9]{8}$/.test(a) && !/^--/.test(args[i - 1] || ""));
 if (id) {
   const r = await get("/v1/get?id=" + id);
   console.log(`${r.id}  ${when(r.at)}  ${r.app}  电视 ${shown(r.device)}  ${r.country || "?"}/${r.colo || "?"}  ${r.via}${skew(r)}`);
@@ -54,7 +56,8 @@ if (id) {
 } else {
   const q = new URLSearchParams({ limit: opt("--limit") || "30" });
   if (opt("--device")) q.set("device", opt("--device"));
-  if (opt("--app")) q.set("app", opt("--app"));
+  /* 列表里打的应用名不带「-tizen」，短名也认。 */
+  if (opt("--app")) q.set("app", /-tizen$/.test(opt("--app")) ? opt("--app") : opt("--app") + "-tizen");
   const { results } = await get("/v1/list?" + q);
   if (!results.length) { console.log("（没有）"); }
   for (const r of results) {

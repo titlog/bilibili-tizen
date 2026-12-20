@@ -2184,6 +2184,25 @@
 
     /* Asked again while the set has no connection (see failedPage). */
     var FEED_NET_WAITS = [2000, 3000, 5000, 8000], FEED_NET_BUDGET = 25000;
+    /* 挂起跨过了这一次（2026-12-20）：25 秒的预算是按墙钟算的，而挂起的进程
+     * 计时器不走、请求也不回。4V4Z（Tizen 4.0）待机时应用留在前台，每 50 / 75
+     * 分钟被叫醒几秒，每次醒来重刷首页都 HTTP 0；2、3、5 秒的重试被冻住，
+     * 25 分钟后在下一次醒来时才触发，「前后 1501 秒」—— 错误页、上传，三天里
+     * 四份，没人按过一次键。c645he9a / 2796nj57：一个请求在挂起前发出，17 小时后
+     * 醒来那一秒才答 HTTP 0，当场错误页，一秒后醒来的重刷就成功了。
+     * 判据：重来的计时器晚到 FEED_FROZEN 以上，或者一次请求从发出到失败超过
+     * FEED_FROZEN（getJson 20 秒就超时，HTTP 0 只会更早）。后一条还要心跳作证
+     * （frozenSince）：直播页签登录时先后两个请求，醒着也可能三十几秒才失败。
+     * 挂起过就当一次醒来：预算从现在重算、先静默再要一次，不出错误页、不算出事；
+     * 醒着连续 25 秒连不上照旧错误页。 */
+    var FEED_FROZEN = 30000, FREEZE_SLACK = 15000;
+    function frozenSince(since, nowMs) {
+        if (nowMs - since < FEED_FROZEN) { return false; }
+        /* 心跳还没开始（onload 之前、测试台里）就只看时长。 */
+        if (!lastBeat) { return true; }
+        /* 醒来以后心跳还没跳过，或者心跳已经看见过一次挂起。 */
+        return nowMs - lastBeat > BEAT_MS + FREEZE_SLACK || lastFreezeAt >= since;
+    }
 
     function loadFeed(kind, restore, retries, forceHistory, net) {
         var asked = new Date().getTime();
@@ -2281,12 +2300,32 @@
              * error page, in words a viewer can act on. */
             var cut = /^(HTTP 0|network error)$/.test(String(why));
             var nowMs = new Date().getTime(), net0 = net || { t0: asked, n: 0 };
+            /* 中间挂起过（FEED_FROZEN）：这是一次醒来，不是 25 秒没网。预算从这里
+             * 重算，先像醒来那样静默再要一次；观众已经离开这一页就不再要。 */
+            var afresh = function (what) {
+                if (!stillViewing(feedView) || state.screen !== kind || playing) {
+                    report("feed", kind + " " + what + " —— 中间挂起过；已经离开这一页，不再要");
+                    return;
+                }
+                report("feed", kind + " " + what + " —— 中间挂起过，不算：预算从现在重算，当作醒来再要");
+                loadFeed(kind, false, 1);
+            };
+            if (/^(HTTP 0|network error|timeout)$/.test(String(why)) && frozenSince(asked, nowMs)) {
+                afresh("这次请求从发出到失败 " + Math.round((nowMs - asked) / 1000) + " 秒（" + why + "）");
+                return;
+            }
             var again = function (wait) {
                 setTimeout(function () {
                     /* Only onto the screen it was asked for: the viewer may have gone to
                      * 搜索, 我的 or a video meanwhile, none of which moves feedRequest. */
                     if (req !== feedRequest || !stillViewing(feedView) || state.screen !== kind || playing) {
                         report("feed", kind + " 不再自动重来：已经离开这一页");
+                        return;
+                    }
+                    /* 从失败那一刻算起，问 B 站接口的那几秒（最多 5 秒）里挂起也算。 */
+                    var late = new Date().getTime() - (nowMs + wait);
+                    if (late >= FEED_FROZEN) {
+                        afresh("重来的计时器晚了 " + Math.round(late / 1000) + " 秒");
                         return;
                     }
                     loadFeed(kind, false, 0, false, { t0: net0.t0, n: net0.n + 1 });
@@ -2520,6 +2559,8 @@
     var AWAY_MS = 60000;
     var BEAT_MS = 30000;
     var hiddenAt = 0, lastBeat = 0, lastWake = 0;
+    /* 心跳上一次发现自己晚了（进程被冻过）是什么时候；frozenSince() 读它（2026-12-20）。 */
+    var lastFreezeAt = 0;
     /* A wake that arrived while a video was playing, waiting for the end of it. */
     var pendingWake = false;
     /* A downloaded version that a wake found waiting (update.js
@@ -2834,6 +2875,7 @@
             var now = new Date().getTime();
             var gap = now - lastBeat;
             lastBeat = now;
+            if (gap > BEAT_MS + FREEZE_SLACK) { lastFreezeAt = now; }
             if (gap > BEAT_MS + AWAY_MS) { wokeUp("心跳停跳（挂起过）", gap); }
         }, BEAT_MS);
     }
@@ -5084,6 +5126,30 @@
             }
             if (!epId && (chosen = byArchive(card && card.cid, card && card.bvid))) {
                 report("player", "番剧按卡片的稿件对上了这一集（ep_id=" + chosen.epId + "）");
+            } else if (!epId && !season.episodes.length) {
+                /* 一集正片都没有（2026-12-20，jjbrfcwf：ss264806 是还没上映的电影，
+                 * 正片 0、「预告花絮」3 个，都有 bvid 和 cid；点搜索置顶的季条目说
+                 * 「番剧集数信息不完整（ss264806，3 集）」并当出事传了上来）。网页端
+                 * 这种片子放第一个预告，这里也一样。只认正片列表是空的：正片在、
+                 * 却缺 bvid / cid 的照旧走下面的出事 —— B 站改了字段名就是那个样子。 */
+                for (i = 0; i < season.sections.length && !chosen; i++) {
+                    for (j = 0; j < season.sections[i].episodes.length; j++) {
+                        var extra = season.sections[i].episodes[j];
+                        if (extra.bvid && extra.cid) {
+                            chosen = extra;
+                            report("player", "ss" + (season.seasonId || seasonId) + " 没有正片，先放花絮里第一个有稿件的（第 " +
+                                   (i + 1) + " 段第 " + (j + 1) + " 个，ep_id=" + extra.epId + "）");
+                            break;
+                        }
+                    }
+                }
+                if (!chosen) {
+                    cancelOpening();
+                    report("player", "不算出事（ss" + (season.seasonId || seasonId) + " 没有正片，花絮等 " + episodes.length +
+                           " 个也都没有稿件）");
+                    toast("B 站上这部还没有能放的");
+                    return;
+                }
             } else if (!epId) {
                 /* 立即观看: the episode of this season watched here last. */
                 var recent = Resume.recent(300);
@@ -5892,6 +5958,7 @@
         var cache = feedCache[state.screen];
         if (cache && cache.items === room.list) { cache.index = room.index; }
         report("live", "退出直播间 " + (room.item ? room.item.roomid : ""));
+        try { Update.idle(); } catch (e) {}
         if (payOwedWake()) { return; }
         showScreen(state.screen, true);
     }
@@ -8812,6 +8879,9 @@
         Player.stop();
         bt.mark("拆播放器");
         playing = null;
+        /* 播放时推后的更新检查 / 欠着的下载几秒后就做，不等下一个可能又碰上
+         * 下一个视频的节拍（2026-12-20）。 */
+        try { Update.idle(); } catch (e) {}
         setVideoQn("", 0);
         clearSubtitles();
         clearDanmaku();
@@ -9933,7 +10003,8 @@
             /* Self-update (update.js, 2026-10-18; the capability probe it
              * replaces measured all five routes open on 2026-08-03). It reports
              * which code this launch runs and why, then checks a minute later,
-             * never while something plays, and every six hours after that. */
+             * and every six hours after that. 2026-12-20 起：开着视频的那次只问
+             * 清单，下载等暂停或退出（stopPlayback / stopLive 叫 Update.idle()）。 */
             try {
                 Update.init({ report: report, busy: function () {
                     if (liveRoom) { return "playing"; }

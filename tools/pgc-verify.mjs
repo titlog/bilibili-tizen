@@ -163,6 +163,7 @@ const hooked = appSource.replace(anchor, `
         setScreenEl: function (e) { screenEl = e; },
         setFailOut: function (fn) { failOut = fn; },
         setToast: function (fn) { toast = fn; },
+        setTrouble: function (fn) { trouble = fn; },
         setAskLogin: function (fn) { askLogin = fn; }
     };
 ` + anchor);
@@ -256,6 +257,34 @@ twoEpisodes(); T.startPgc(0, 9, { bvid: "BV2", cid: 102 });
 assert.equal(started.detail.epId, 2, "an ss… redirect keeps the card's own episode, not the first");
 twoEpisodes(); T.startPgc(0, 9, {});
 assert.equal(started.detail.epId, 1, "nothing watched: the first episode");
+/* 一集正片都没有（2026-12-20，jjbrfcwf：ss264806 是还没上映的电影，episodes 空、
+ * 「预告花絮」3 个）：开第一个有 bvid 和 cid 的预告，不是「番剧集数信息不完整」加出事。 */
+const troubles = [], toasts = [], lines = [];
+T.setTrouble((t) => troubles.push(t));
+T.setToast((t) => toasts.push(t));
+T.setReport((k, l) => lines.push(k + ": " + l));
+started = null;
+response({ season_id: 264806, title: "影", episodes: [], section: [
+  { title: "预告花絮", episodes: [{ id: 4880234, bvid: "", cid: 0 }, { id: 4880235, bvid: "BV1ys", cid: 40157317184 },
+                                  { id: 5497629, bvid: "BV18k", cid: 40984773201 }] }] }, true);
+T.startPgc(0, 264806, {});
+assert.equal(started && started.detail.epId, 4880235, "the first section item with a bvid and cid");
+assert.equal(started.cid, 40157317184);
+assert.deepEqual(troubles, []);
+assert.ok(lines.some((l) => /^player: ss264806 没有正片，先放花絮里第一个有稿件的（第 1 段第 2 个，ep_id=4880235）$/.test(l)), lines.join(" | "));
+/* 哪儿都没有能放的：说一句，不上传。 */
+started = null;
+response({ season_id: 264807, title: "影", episodes: [], section: [{ title: "预告花絮", episodes: [{ id: 1, bvid: "", cid: 0 }] }] }, true);
+T.startPgc(0, 264807, {});
+assert.equal(started, null);
+assert.deepEqual(troubles, []);
+assert.deepEqual(toasts, ["B 站上这部还没有能放的"]);
+assert.ok(lines.some((l) => /不算出事（ss264807 没有正片，花絮等 1 个也都没有稿件）/.test(l)));
+/* 正片在、却缺 bvid 的照旧算出事：B 站改了字段名就是这个样子。 */
+response({ season_id: 9, title: "番剧", episodes: [{ id: 1, bvid: "", cid: 0 }], section: [] }, true);
+T.startPgc(0, 9, {});
+assert.deepEqual(troubles, ["番剧集数信息不完整（ss9，1 集）"]);
+T.setTrouble(() => {}); T.setToast(() => {}); T.setReport(() => {});
 
 /* A 试看 is refused on every playurl request of the playback (they all go
  * through playDetailDash), and the screen says why. */
@@ -296,7 +325,7 @@ let next;
 T.next((n) => { next = n; });
 assert.equal(next.detail.epId, 2); assert.equal(next.cid, 2);
 assert.match(next.title, /^正片第 2 集/);
-console.log("  ✓ 搜索置顶与折段、哪些卡片走番剧、开哪一集、试看拒播、面板正片");
+console.log("  ✓ 搜索置顶与折段、哪些卡片走番剧、开哪一集（没有正片的先放花絮里第一个能放的）、试看拒播、面板正片");
 /* 花絮 and the other sections a page at a time (k3rpfhtm, 12-13: season 28747
  * has 123 + 112 + 2 + 21 + 873 playable extras, all written into the panel on
  * every open — ~1.1 s per open on a Tizen 5.5). */

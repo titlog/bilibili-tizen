@@ -144,7 +144,8 @@ var Diag = (function () {
     function persist() {
         if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
         if (!enabled()) { return; }
-        put(K_RING, JSON.stringify(ring));
+        var wrote = put(K_RING, JSON.stringify(ring));
+        if (wrote && bootMark && bootMark.loaded && !bootMark.saved) { bootMark.saved = true; markBoot(); }
     }
 
     function push(line) {
@@ -366,14 +367,70 @@ var Diag = (function () {
         }, SETTLE);
     }
 
+    /* ---------------- 上次启动走到哪了（2026-12-20） ----------------
+     *
+     * 两台 1.5.1 以前的安装包照那版 boot.js 的规矩丢了更新：用更新包的一次启动
+     * 没调 Boot.ok() 就没了，下一次就标坏（H88F-7CDQ 12-13 丢 1.6.2，7246-KHHH
+     * 12-19 丢 1.6.4）—— 而那次启动一行都没留下：这一圈日志只在 15 秒、藏到后台、
+     * 上传时落盘，一次运行的第一行要到 onload 才记。三种情况看起来一样：这个脚本
+     * 还没跑就没了（boot.js 换页面的时候）；跑到了、onload 之前被藏起来或被杀
+     * （H88F 六次更新包启动里三次页面解析花了 15–31 秒）；onload 之后、日志落盘
+     * 之前没了。所以这个脚本一跑就往自己的小键里写几个字节，onload 之前被藏起来、
+     * onload、之后第一次落盘各再记一笔；下一次 init 说上一次没走完的那次走到了哪。
+     * 一次「标坏」上面连这一行都没有，就是死在这个脚本之前。boot.js 怎么判一点不动。 */
+    var K_BOOT = "bili.diag.boot";
+    var bootMark = null, prevBoot = null;
+    function sinceStart() {
+        try {
+            var t0 = performance.timing.navigationStart;
+            if (t0) { return now() - t0; }
+        } catch (e) {}
+        return -1;
+    }
+    function markBoot() { if (bootMark && enabled()) { put(K_BOOT, JSON.stringify(bootMark)); } }
+    function hiddenEarly() {
+        if (!bootMark || bootMark.loaded || bootMark.hidden) { return; }
+        bootMark.hidden = true;
+        bootMark.hidMs = sinceStart();
+        markBoot();
+    }
+    function stampOf(ms) {
+        var d = new Date(ms);
+        return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+               pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    }
+    function msText(ms) { return ms >= 0 ? ms + "ms" : "?ms"; }
+    /* 没走完的那次启动的那一行；走完了的给 ""。 */
+    function lastBootLine(b) {
+        if (!b || !b.at || (b.loaded && b.saved)) { return ""; }
+        var ran = b.v && b.p && b.v !== b.p ? "更新 " + b.v + "（安装包 " + b.p + "）" : "安装包 " + (b.v || b.p || "?");
+        var head = "上次启动（" + stampOf(b.at) + "，跑的" + ran + "）";
+        if (b.loaded) {
+            return head + "走到了 onload（页面开始后 " + msText(b.loadMs) + "），日志还没存下就没了" +
+                   "（日志在 15 秒、藏到后台或上传时才落盘，那次的行都不在这一圈里）";
+        }
+        return head + "没走到 onload：页面开始后 " + msText(b.ms) + " 跑到了 diag.js，" +
+               (b.hidden ? msText(b.hidMs) + " 被藏到后台，之后就没了" : "没被藏到后台就没了（被杀、断电，或者一直没解析完）");
+    }
+    try {
+        if (enabled()) {
+            prevBoot = parse(get(K_BOOT));
+            var bootInfo = {};
+            try { bootInfo = Boot.info() || {}; } catch (e) {}
+            bootMark = { v: bootInfo.running || "", p: bootInfo.packaged || "", at: now(), ms: sinceStart(),
+                         hidden: false, hidMs: -1, loaded: false, loadMs: -1, saved: false };
+            markBoot();
+        }
+    } catch (e) {}
+
     if (typeof document !== "undefined" && document.addEventListener) {
         /* Tizen suspends more often than it kills; a hidden page may never run
          * the 15-second timer again. */
         try {
             document.addEventListener("visibilitychange", function () {
-                if (document.hidden) { persist(); }
+                if (document.hidden) { hiddenEarly(); persist(); }
             });
-            window.addEventListener("pagehide", persist);
+            window.addEventListener("pagehide", function () { hiddenEarly(); persist(); });
         } catch (e) {}
     }
 
@@ -389,6 +446,10 @@ var Diag = (function () {
             if (opts && opts.report) { report = opts.report; }
             if (enabled()) {
                 push(stamp() + " diag: —— 新的一次启动 ——");
+                var told = lastBootLine(prevBoot);
+                prevBoot = null;
+                if (told) { report("diag", told); }
+                if (bootMark) { bootMark.loaded = true; bootMark.loadMs = sinceStart(); markBoot(); }
                 /* Past the automatic gap too, or the retry would only be held back. */
                 setTimeout(retryMissed, Math.max(RETRY_AFTER, (sentState().at || 0) + AUTO_GAP - now()));
             }
@@ -405,6 +466,8 @@ var Diag = (function () {
                 if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
                 if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
                 del(K_RING);
+                del(K_BOOT);
+                bootMark = null;
             }
         },
         status: function () {
@@ -412,7 +475,7 @@ var Diag = (function () {
                      lines: (load(), ring.length), sending: sending || !!settleTimer, last: last,
                      pending: !!missed() };
         },
-        _test: { NET: NET, endpoint: endpoint, ring: function () { return ring.slice(); },
+        _test: { NET: NET, endpoint: endpoint, ring: function () { return ring.slice(); }, lastBootLine: lastBootLine,
                  SETTLE: SETTLE, AUTO_GAP: AUTO_GAP, AUTO_PER_DAY: AUTO_PER_DAY, RETRY_AFTER: RETRY_AFTER }
     };
 })();

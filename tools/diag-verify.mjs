@@ -199,6 +199,37 @@ await t("重开应用：上次的日志还在，中间有一行分界", () => {
   assert.match(a.Diag.status().device, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
 });
 
+await t("上次启动走到哪了（2026-12-20）：没走到 onload / 走到了但日志没落盘 / 正常结束的不说", () => {
+  /* 没走到 onload、解析时被藏起来的那次：diag.js 跑的时候和被藏时记下的小键就是它的全部。 */
+  const storage = new Map();
+  storage.set("bili.diag.boot", JSON.stringify({ v: "1.6.4", p: "1.4.14", at: Date.UTC(2026, 11, 19, 6, 59, 30),
+    ms: 812, hidden: true, hidMs: 3021, loaded: false, loadMs: -1, saved: false }));
+  const a = television({ storage });
+  const line = a.reported.find((l) => /^diag: 上次启动/.test(l)) || "";
+  assert.match(line, /^diag: 上次启动（12-19 \d\d:59:30，跑的更新 1\.6\.4（安装包 1\.4\.14））没走到 onload：页面开始后 812ms 跑到了 diag\.js，3021ms 被藏到后台，之后就没了$/, line);
+  assert.ok(a.Diag._test.ring().some((l) => /上次启动.*没走到 onload/.test(l)), "in the ring, after 新的一次启动");
+  /* 这一次自己记了一笔、走到了 onload；活过 15 秒，日志落了盘，下一次什么都不说。 */
+  const mine = JSON.parse(storage.get("bili.diag.boot"));
+  assert.equal(mine.v, "1.3.2"); assert.equal(mine.p, "1.2.5"); assert.equal(mine.loaded, true); assert.equal(mine.saved, false);
+  a.advance(20000);
+  assert.equal(JSON.parse(storage.get("bili.diag.boot")).saved, true);
+  const b = television({ storage });
+  assert.ok(!b.reported.some((l) => /上次启动/.test(l)), b.reported.join(" | "));
+  /* b 走到了 onload，日志还没落盘就没了。 */
+  const c = television({ storage });
+  const lc = c.reported.find((l) => /^diag: 上次启动/.test(l)) || "";
+  assert.match(lc, /^diag: 上次启动（.*，跑的更新 1\.3\.2（安装包 1\.2\.5））走到了 onload（页面开始后 \?ms），日志还没存下就没了/, lc);
+  /* 没被藏、也没到 onload：被杀了，或者一直没解析完。 */
+  assert.match(a.Diag._test.lastBootLine({ v: "1.4.14", p: "1.4.14", at: 1, ms: 30000, hidden: false, loaded: false }),
+    /跑的安装包 1\.4\.14）没走到 onload：页面开始后 30000ms 跑到了 diag\.js，没被藏到后台就没了/);
+  /* 关着：什么都不留，关掉时删掉。 */
+  c.Diag.setEnabled(false);
+  assert.equal(storage.has("bili.diag.boot"), false);
+  const d = television({ storage, settings: { diag: false } });
+  assert.equal(storage.has("bili.diag.boot"), false);
+  assert.equal(d.reported.length, 0);
+});
+
 /* ---------------- when it is sent ---------------- */
 
 await t("出事后等 8 秒再传，期间的几件事合成一份", () => {

@@ -142,7 +142,12 @@ function player() {
     v.fire("timeupdate");
   }
   const err = (code, file, extra) => ({ detail: Object.assign({ category: 1, code, severity: 2, data: [AKAM + file + Q, {}, 1] }, extra) });
-  return { c, sh, reach, logs, events, v, advance, start, err,
+  /* 电视挂起 `ms`：什么都不跑，醒来时这期间到点的计时器一起晚着触发。 */
+  function suspend(ms) {
+    now += ms;
+    for (const t of timers.values()) { if (t.at < now) { t.at = now; } }
+  }
+  return { c, sh, reach, logs, events, v, advance, suspend, start, err,
     errors: () => events.filter((e) => e.kind === "error").map((e) => e.data),
     saw: (re) => logs.some((l) => re.test(l)) };
 }
@@ -179,6 +184,27 @@ function player() {
   assert.equal(h.sh.loads.length, 1);
   assert.ok(!h.saw(/音轨 .* 被 403/), "12-04's 「音轨 30280 被 403」 is gone");
   check("offline for good: 网络卡住（电视连不上网…） after the wait, no ladder");
+}
+
+/* ---- 等网络的时候挂起：从醒来重新等 ---- */
+{
+  /* 2026-12-20：等的时间按墙钟算，等的时候挂起的电视醒来时早过了 NET_WAIT_MAX，
+   * 当场「网络卡住」退出 —— 为睡过去的一整夜报一次出事。 */
+  const h = player();
+  await h.start();
+  h.reach.answers = Array(60).fill(false);
+  h.sh.handlers.error(h.err(1002, "30080"));
+  await h.advance(10000);
+  h.suspend(600000);
+  await h.advance(1000);
+  assert.deepEqual(h.errors(), [], "not over because of the night");
+  assert.ok(h.saw(/等网络期间挂起过（下一次问晚了 \d+ 秒）—— 等的时间从现在重新算/), h.logs.slice(-4).join(" | "));
+  await h.advance(30000);
+  assert.deepEqual(h.errors(), [], "a fresh NET_WAIT from the wake");
+  await h.advance(15000);
+  assert.equal(h.errors().length, 1);
+  assert.match(h.errors()[0], /^网络卡住（电视连不上网：连接断了、没有 HTTP 状态（code=1002），等了 4\d 秒没恢复）$/);
+  check("suspended while waiting for the network: the wait restarts at the wake, then 网络卡住 after a fresh NET_WAIT");
 }
 
 /* ---- the buffer still playing keeps the wait going ---- */
@@ -356,6 +382,7 @@ function app() {
             renderGrid = function (items) { o.setScreen("grid " + items.length); }; tellBoot = function () {};
         },
         setPlaying: function (p) { playing = p; },
+        beat: function (t) { lastBeat = t; },
         stub: function (o) { trouble = o.trouble; toast = o.toast; report = o.report; failOut = o.failOut; askLogin = o.askLogin; }
     };
 ` + anchor);
@@ -403,7 +430,11 @@ function app() {
     }
     now = end;
   }
-  return { T, out, advance, handler: () => handler };
+  function suspend(ms) {
+    now += ms;
+    for (const t of timers.values()) { if (t.at < now) { t.at = now; } }
+  }
+  return { T, out, advance, suspend, now: () => now, handler: () => handler };
 }
 
 /* ---- the strong-token mint: quick failure, hang with the network gone, hang with it there ---- */
@@ -550,6 +581,63 @@ function app() {
   assert.ok(d.out.lines.some((l) => /rcmd 连不上（HTTP 0），2 秒后自动重来（第 1 次）/.test(l)));
   assert.equal(d.out.reachTimeout, undefined, "not asked");
   check("ey3h266y: a slow HTTP 0 at cold start asks reachability — answers → again at once, silent → the same waits, 25 s budget; a quick one as before");
+}
+
+/* ---- 2026-12-20：页签加载的重试和请求跨过挂起 ---- */
+{
+  const ERR = "连不上 B 站，检查一下电视的网络（HTTP 0）";
+  const mk = () => {
+    const a = app();
+    a.T.stubFeed({ setScreen: (h) => a.out.screens.push(h), showError: (m) => a.out.errorsShown.push(m) });
+    return a;
+  };
+  /* c645he9a / 2796nj57：挂起 17 小时之前发出的请求，醒来那一秒才答 HTTP 0
+   * —— 不出错误页，像醒来那样马上再要。 */
+  const a = mk();
+  a.out.feed = [{ why: "HTTP 0", after: 61121000 }, { ok: true, after: 300 }];
+  a.T.feed("rcmd");
+  a.advance(61121000 + 1000);
+  assert.deepEqual(a.out.errorsShown, [], "no error page: " + a.out.lines.join(" | "));
+  assert.ok(a.out.lines.some((l) => /^feed: rcmd 这次请求从发出到失败 61121 秒（HTTP 0） —— 中间挂起过，不算：预算从现在重算，当作醒来再要$/.test(l)), a.out.lines.join(" | "));
+  assert.equal(a.out.feed.length, 0, "asked again");
+  assert.deepEqual(a.out.screens.slice(-1), ["grid 1"]);
+
+  /* 4V4Z（ap9rt446）：很快的 HTTP 0，重试 2、3 秒，第三次重试之前电视睡了
+   * 1500 秒 —— 醒来预算重算，不是「前后 1501 秒」加错误页。 */
+  const b = mk();
+  b.out.feed = [{ why: "HTTP 0", after: 300 }, { why: "HTTP 0", after: 300 }, { why: "HTTP 0", after: 300 },
+                { why: "HTTP 0", after: 300 }, { ok: true, after: 300 }];
+  b.T.feed("rcmd");
+  b.advance(300 + 2000 + 300 + 3000 + 300 + 100);   /* three attempts out; the third retry waits 5 s */
+  assert.ok(b.out.lines.some((l) => /rcmd 连不上（HTTP 0），5 秒后自动重来（第 3 次）/.test(l)), b.out.lines.join(" | "));
+  b.suspend(1500000);
+  b.advance(10000);
+  assert.deepEqual(b.out.errorsShown, [], "no error page: " + b.out.lines.join(" | "));
+  assert.ok(b.out.lines.some((l) => /^feed: rcmd 重来的计时器晚了 149\d 秒 —— 中间挂起过，不算：预算从现在重算，当作醒来再要$/.test(l)), b.out.lines.join(" | "));
+  assert.ok(b.out.lines.some((l) => /rcmd 加载失败（HTTP 0），3 秒后自动重来一次/.test(l)), "the wake's silent retry");
+  assert.equal(b.out.feed.length, 0);
+  assert.deepEqual(b.out.screens.slice(-1), ["grid 1"]);
+
+  /* 对照：醒着、整整 25 秒都是很快的 HTTP 0 —— 照旧错误页。 */
+  const c3 = mk();
+  c3.out.feed = Array(12).fill({ why: "HTTP 0", after: 300 });
+  c3.T.feed("rcmd");
+  c3.advance(40000);
+  assert.deepEqual(c3.out.errorsShown, [ERR]);
+  assert.ok(!c3.out.lines.some((l) => /挂起过/.test(l)));
+  assert.ok(c3.out.lines.some((l) => /rcmd 加载失败（HTTP 0），给了重试按钮（连不上，自动重来了 4 次，前后 \d+ 秒）/.test(l)), c3.out.lines.join(" | "));
+
+  /* 心跳在跳时的慢失败（登录后的直播页签先后问两样，醒着也可能 35 秒）：
+   * 不是挂起 —— 照旧由预算结束。 */
+  const d2 = mk();
+  d2.T.beat(d2.now());
+  d2.out.feed = [{ why: "HTTP 0", after: 35000 }, { ok: true, after: 300 }];
+  d2.out.reach = [false];
+  d2.T.feed("rcmd");   /* the harness answers rcmd only; the path is the same for every tab */
+  d2.advance(36000);
+  assert.deepEqual(d2.out.errorsShown, [ERR], d2.out.lines.join(" | "));
+  assert.ok(!d2.out.lines.some((l) => /挂起过/.test(l)));
+  check("a feed across a suspension: a 17 h request or a retry 1500 s late starts the budget again (no error page, no incident); awake 25 s still ends on it; a slow failure with the heartbeat going is not a suspension");
 }
 
 console.log(`net-failure: all ${checks} checks passed`);

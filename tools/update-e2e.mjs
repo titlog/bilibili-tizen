@@ -108,6 +108,20 @@ await page.addInitScript(() => {
     }, 300);
   });
 });
+/* 页面还在解析就被藏起来、onload 之前就没了的启动（2026-12-20：H88F-7CDQ、
+ * 7246-KHHH 就这样丢了 1.6.2 / 1.6.4，那次启动一行都没留下）：吞掉 app.js 的
+ * onload —— 应用根本没启动 —— 在 DOMContentLoaded 时说页面藏起来了。 */
+await page.addInitScript(() => {
+  if (localStorage.getItem("e2e.noOnload") !== "1") { return; }
+  localStorage.removeItem("e2e.noOnload");
+  Object.defineProperty(window, "onload", { configurable: true, get: () => null, set: () => {} });
+  document.addEventListener("DOMContentLoaded", () => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.__e2eHidBeforeLoad = 1;
+  });
+});
 for (const p of ["**/__api/**", "**/__passport/**", "**/__search/**"]) {
   await page.route(p, (r) => r.fulfill({ status: 200, contentType: "application/json", body: '{"code":-1,"message":"e2e: bilibili blocked"}' }));
 }
@@ -223,6 +237,35 @@ r = await check();
 ok(/版本不更高/.test(r), "线上版本比安装包还旧：" + r);
 s = await state();
 ok(s.info.running === s.info.packaged, "这些都没影响正在跑的安装包");
+
+console.log("发布 9.4.0，第一次启动还在解析就被藏到后台、没走到 onload（12-13 / 12-19 老安装包丢版本的那种）");
+publish("9.4.0", marker("9.4.0"));
+r = await check();
+ok(/^已下载 9\.4\.0/.test(r), "检查：" + r);
+await page.evaluate(() => localStorage.setItem("e2e.noOnload", "1"));
+await page.reload({ waitUntil: "load" });
+await sleep(800);
+const early = await page.evaluate(() => ({ running: Boot.info().running, hid: window.__e2eHidBeforeLoad || 0,
+  started: !!(document.getElementById("screen") || {}).innerHTML, mark: JSON.parse(localStorage.getItem("bili.diag.boot") || "null") }));
+ok(early.running === "9.4.0" && early.hid === 1 && !early.started, "跑的 9.4.0，解析完就被藏起来，app 没启动");
+ok(!!early.mark && early.mark.v === "9.4.0" && early.mark.hidden === true && early.mark.loaded === false && early.mark.ms >= 0 && early.mark.hidMs >= early.mark.ms,
+   "diag.js 解析时记下了（" + JSON.stringify(early.mark) + "）");
+const beforeEarly = reports.length;
+await load();
+s = await state();
+const told = reports.slice(beforeEarly).find((x) => /^diag: 上次启动/.test(x)) || "";
+/* 用老安装包的 boot.js 时，下一次启动跑的是安装包代码：在这个测试台里那是这棵树的
+ * app.js 配老的 SCRIPTS 列表，起不来（HoldSpeed 比 v1.4.14 新）；在电视上是安装包
+ * 自己的 diag.js，没有这个标记，那一行要等下一次跑更新包才写。所以那时只查盘上的键。 */
+if (process.env.E2E_BOOT) {
+  console.log("  - E2E_BOOT：退回的安装包代码在这里起不来，那一行要等下一次跑更新包时才写，不查");
+} else {
+  ok(/^diag: 上次启动（.*跑的更新 9\.4\.0（安装包 [\d.]+））没走到 onload：页面开始后 \d+ms 跑到了 diag\.js，\d+ms 被藏到后台，之后就没了$/.test(told),
+     "下次启动说了上次走到哪：「" + told + "」");
+}
+ok(process.env.E2E_BOOT ? /标坏/.test(s.info.note || "") : /没走到首页就没了.*再试一次/.test(s.info.note || ""),
+   "boot.js 照它自己的规矩：" + (s.info.note || "没有说明"));
+await page.evaluate(() => { try { Boot.ok(); } catch (e) {} });
 
 ok(errors.filter((e) => !/e2e: broken build/.test(e)).length === 0, "页面上没有别的 JS 错误" + (errors.length ? "（" + errors.join(" | ").slice(0, 300) + "）" : ""));
 console.log("  上报的 update 行：\n    " + reports.filter((x) => /^update: /.test(x)).join("\n    "));

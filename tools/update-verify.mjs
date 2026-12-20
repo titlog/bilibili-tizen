@@ -299,8 +299,10 @@ next = await fire();
 ok(/^不用下载/.test(lastReport()) && next === E, "从后台回来的那次照查，之后 " + Math.round(next / MIN / 60) + " 小时");
 ok(!/titdev|githubusercontent|jsdelivr|清单来自/.test(S2.Update.status().lastResult), "设置页能读到的结果里没有下载地址：「" + S2.Update.status().lastResult + "」");
 
-/* 12-09: a video on for an hour — the manifest is asked anyway, a version it
- * names waits for a pause or the end of the video, then downloads. */
+/* 12-20：每次运行的第一次检查开着视频也查 —— 只问清单（NQ5G-V7VN：14 天、四次启动
+ * 两次醒来，每次一分钟内就开播，一次都没查）。它说的新版本等暂停或退出视频再下，
+ * app.js 的 idle() 让这件事几秒内就发生。之后（六小时后）的检查照旧等电视空着，
+ * 最多一小时（12-09：2reyf972 连着放了三小时，一次没查）。 */
 {
   let on = "playing";
   const asked = [];
@@ -314,26 +316,64 @@ ok(!/titdev|githubusercontent|jsdelivr|清单来自/.test(S2.Update.status().las
     return null;
   };
   S3.Update.init({ report: (k, t) => reports.push(t), busy: () => on });
+  const nTimers = () => timers.length;
   let n = await fire();
-  ok(n === T.BUSY_RETRY && asked.length === 0, "开机一分钟时在放视频 → 十分钟后再看，什么都没问");
-  for (let i = 0; i < 5; i++) { n = await fire(); }
-  ok(n === T.BUSY_RETRY && asked.length === 0, "放了五十分钟 → 还没问");
-  n = await fire();
-  ok(asked.length === 1 && /manifest\.json/.test(asked[0]), "放满一小时 → 只问了清单");
+  ok(asked.length === 1 && /manifest\.json/.test(asked[0]), "开机一分钟时在放视频 → 照查，只问了清单");
   ok(/^有新版本 9\.0\.0：正在放视频，等暂停或者放完再下载/.test(lastReport()) && n === T.OWED_EVERY,
      "有新版本、还在放 → 不下载，两分钟后再看：「" + lastReport() + "」");
   n = await fire();
   ok(asked.length === 1 && n === T.OWED_EVERY, "还在放 → 还是不下");
-  on = "paused";
+  let k = nTimers();
+  S3.Update.idle();
+  ok(nTimers() === k + 1 && timers[timers.length - 1].ms === T.IDLE_DELAY, "退出视频（app.js 叫 idle()）→ " + T.IDLE_DELAY / 1000 + " 秒后再看");
+  on = "";
   n = await fire();
-  ok(asked.some((u) => /bundle-9\.0\.0/.test(u)) && /^已下载 9\.0\.0/.test(lastReport()), "暂停了 → 下载、验过、存好：「" + lastReport() + "」");
+  ok(asked.some((u) => /bundle-9\.0\.0/.test(u)) && /^已下载 9\.0\.0/.test(lastReport()), "回到网格 → 下载、验过、存好：「" + lastReport() + "」");
   ok(n === E, "之后照常六小时");
+  k = nTimers();
+  S3.Update.idle();
+  ok(nTimers() === k, "没有欠着的 → idle() 什么都不做");
+
+  /* 六小时后在放视频：之后的检查照旧等。 */
+  on = "playing";
+  const before3 = asked.length, lines3 = reports.length;
+  n = await fire();
+  ok(n === T.BUSY_RETRY && asked.length === before3, "六小时后那次检查碰上在放视频 → 十分钟后再看，什么都没问");
+  ok(reports.length === lines3 + 1 && /^该查更新了，可视频开着/.test(lastReport()), "推后了说一句：「" + lastReport() + "」");
+  for (let i = 0; i < 5; i++) { n = await fire(); }
+  ok(n === T.BUSY_RETRY && asked.length === before3 && reports.length === lines3 + 1, "放了五十分钟 → 还没问，也不再重复那句");
+  n = await fire();
+  ok(asked.length === before3 + 1 && /manifest\.json/.test(asked[asked.length - 1]), "放满一小时 → 只问了清单");
+  ok(/^不用下载：.*已经下载好了/.test(lastReport()) && n === E, "9.0.0 已经下好了：「" + lastReport() + "」");
+
+  /* ……这样推后的检查，观众一退出就查。 */
+  n = await fire();
+  ok(n === T.BUSY_RETRY, "再过六小时又碰上在放视频 → 推后");
+  k = nTimers();
+  S3.Update.idle();
+  ok(nTimers() === k + 1 && timers[timers.length - 1].ms === T.IDLE_DELAY, "退出视频 → 推后的检查几秒后就查");
+  on = "";
+  const before4 = asked.length;
+  n = await fire();
+  ok(asked.length === before4 + 1 && /^不用下载/.test(lastReport()) && n === E, "查了：「" + lastReport() + "」，之后六小时");
+
+  /* 没 init() 过的（自测构建）：idle() 什么都不做。 */
+  const S4 = loadUpdate({ setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} });
+  k = nTimers();
+  S4.Update.idle();
+  ok(nTimers() === k, "没 init 过的（自测构建）→ idle() 不排检查");
 }
 
 console.log("放着视频时查不查（12-09：2reyf972 连着放了三小时一次没查）");
-const D = (b, since, owed, at) => T.due(b, since, owed, at);
-let d = D("playing", 0, "", t0);
-ok(d.wait === T.BUSY_RETRY && d.busySince === t0, "刚开始放 → 十分钟后再看，记下从什么时候开始放的");
+const D = (b, since, owed, at, first) => T.due(b, since, owed, at, first);
+let d = D("playing", 0, "", t0, true);
+ok(!d.wait && d.busySince === 0, "这次运行（开机 / 醒来）的第一次检查、正在放 → 照查（check() 只问清单，下载欠着）");
+d = D("paused", 0, "", t0, true);
+ok(!d.wait, "第一次检查、暂停着 → 照查（有新版本就下）");
+d = D("playing", 0, "9.0.0", t0, true);
+ok(d.wait === T.OWED_EVERY, "第一次检查但已经欠着一个版本、还在放 → 照旧等");
+d = D("playing", 0, "", t0);
+ok(d.wait === T.BUSY_RETRY && d.busySince === t0 && /^该查更新了/.test(d.defer), "之后的检查、刚开始放 → 十分钟后再看，记下从什么时候开始放的，说一句");
 d = D("playing", t0 - 30 * MIN, "", t0);
 ok(d.wait === T.BUSY_RETRY && d.busySince === t0 - 30 * MIN, "放了半小时 → 还等");
 d = D("paused", t0 - 30 * MIN, "", t0);

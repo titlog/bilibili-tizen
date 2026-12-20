@@ -2412,7 +2412,7 @@ var Player = (function () {
     function netWhat(err) {
         return err.code === 1003 ? "请求超时（code=1003）" : "连接断了、没有 HTTP 状态（code=1002）";
     }
-    var NET_WAIT = 40000, NET_POLL = 3000, NET_WAIT_MAX = 180000, NET_WAITS = 3;
+    var NET_WAIT = 40000, NET_POLL = 3000, NET_WAIT_MAX = 180000, NET_WAITS = 3, NET_FROZEN = 30000;
     var netWait = 0;     /* the mseGeneration a wait belongs to; the watchdog stands down meanwhile */
     var netWaits = 0;    /* waits this incident; refilled by a minute of playback after the last */
     var netWaitAt = 0;
@@ -2444,10 +2444,23 @@ var Player = (function () {
                 " 秒，画面还在走就接着等），不换编码、不压档、不换镜像");
             var lastPos = -1, lastMove = t0, tries = 1;
             poll();
+            /* 等的时候挂起过（2026-12-20，和 app.js 页签加载的 FEED_FROZEN 一回事）：
+             * 下一次问晚了 NET_FROZEN 以上，或者问 B 站接口的回答这么久才回来
+             * （它 4 秒就超时），就是电视挂起过 —— 等的时间从现在重新算，
+             * 不让一段什么都没跑的墙钟一醒来就把这次等待判完。 */
+            function thawed(since, expected, what) {
+                var late = new Date().getTime() - since - expected;
+                if (late < NET_FROZEN) { return; }
+                log("等网络期间挂起过（" + what + "晚了 " + Math.round(late / 1000) + " 秒）—— 等的时间从现在重新算");
+                t0 = new Date().getTime();
+                lastMove = t0;
+            }
             function poll() {
+                var polledAt = new Date().getTime();
                 setTimeout(function () {
                     if (gen !== mseGeneration) { return; }
-                    var now = new Date().getTime();
+                    thawed(polledAt, NET_POLL, "下一次问");
+                    var now = new Date().getTime(), askedAt = now;
                     var pos = 0;
                     try { pos = el("html5-video").currentTime || 0; } catch (e) {}
                     /* Paused by the viewer counts as still watching: the
@@ -2456,6 +2469,7 @@ var Player = (function () {
                     tries++;
                     reach(function (up2) {
                         if (gen !== mseGeneration) { return; }
+                        if (!up2) { thawed(askedAt, 0, "问 B 站接口的回答"); }
                         var secs = Math.round((new Date().getTime() - t0) / 1000);
                         if (up2) {
                             netWait = 0;
