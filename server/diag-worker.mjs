@@ -14,7 +14,7 @@
  * (Client_ip, x-debug-rmt-addr, oi=, dotted quads) run here too (noIp), so
  * what a client misses is not stored either. */
 
-const APPS = new Set(["bilibili-tizen", "douyin-tizen", "telegram-tizen"]);
+const APPS = new Set(["bilibili-tizen", "douyin-tizen", "telegram-tizen", "pikpak-tizen"]);
 const MAX_BYTES = 600000;        // diag.js caps its ring at 160k characters; CJK is 3 bytes each
 const MAX_LINES = 2000;
 const MAX_LINE = 5000;
