@@ -20,6 +20,11 @@
  *     Player.stop() raised 7003, and it exited the refetched session. Shaka's
  *     error event now carries the load's generation (shakaLoadGen).
  *
+ *   - C7GX / ZFWJ (12-29): the decoder takes nothing, in any codec or tier, and
+ *     the exit said 「视频流被拒绝（403）」. Three failures with the data in the
+ *     buffer over two files or tiers (across videos) → 「电视的解码器没反应了」;
+ *     one bad file, a hung link or ten seconds of picture do not get there.
+ *
  * Real settings.js, mpd.js and player.js with a fake Shaka, a fake clock and a
  * fake API.reachable; app.js's real handlers with the rest stubbed.
  *
@@ -366,6 +371,67 @@ function player() {
   check("9aw3c885: 7003 from the unload after 清单已过期 is dropped; errors before the next load starts are the old one's; the new load's own errors still count");
 }
 
+/* ---- C7GX / ZFWJ: the data is in the buffer and nothing decodes it ---- */
+{
+  const buffered = (h, s, e) => { h.v.buffered = { length: 1, start: () => s, end: () => e }; };
+  const stuckAt = async (h, at, to) => { h.v.currentTime = at; h.v.readyState = 4; buffered(h, 0, to); h.v.fire("timeupdate"); };
+  /* C7GX: 0.7 s, 75 s buffered, every rung the same. */
+  const h = player();
+  await h.start();
+  await stuckAt(h, 0.7, 75);
+  await h.advance(17000);
+  assert.ok(h.saw(/数据在缓冲区里而画面不走，是解码卡住/), h.logs.slice(-6).join(" | "));
+  assert.ok(!h.saw(/当作断连/), "not called a dropped link");
+  assert.equal(h.c.Player.decoderDead(), false, "one stall is one file");
+  for (let i = 0; i < 12 && !h.errors().length; i++) { await h.advance(16000); }
+  assert.equal(h.errors().length, 1, "the ladder ran out");
+  assert.equal(h.c.Player.decoderDead(), true);
+  assert.ok(h.saw(/换了文件也一样，像是这台电视的解码器没反应/));
+  /* The next video plays: ten seconds of moving picture and it is forgotten. */
+  await h.start();
+  assert.equal(h.c.Player.decoderDead(), true, "kept across videos");
+  for (let i = 0; i < 13; i++) { h.v.currentTime += 1; buffered(h, 0, h.v.currentTime + 20); await h.advance(1000); }
+  assert.equal(h.c.Player.decoderDead(), false, "a picture that moves wipes it");
+
+  /* ZFWJ: 3016 twice a video, over three videos. */
+  const other = (n) => JSON.parse(JSON.stringify(dashFixture()).replaceAll("439-1-", "44" + n + "-1-"));
+  const z = player();
+  for (let i = 0; i < 3; i++) {
+    await z.start(other(i));
+    z.sh.handlers.error({ detail: { category: 3, code: 3016, severity: 2, data: [3] } });
+    await z.advance(4000);
+    z.sh.handlers.error({ detail: { category: 3, code: 3015, severity: 2, data: [] } });
+    await z.advance(4000);
+    z.c.Player.stop();
+    await z.advance(10);
+  }
+  assert.equal(z.c.Player.decoderDead(), true);
+  await z.advance(1800000);
+  assert.equal(z.c.Player.decoderDead(), false, "half an hour later it is history");
+
+  /* The same file refused over and over is that file. */
+  const f = player();
+  for (let i = 0; i < 4; i++) {
+    await f.start();
+    f.sh.handlers.error({ detail: { category: 3, code: 3016, severity: 2, data: [3] } });
+    await f.advance(4000);
+    f.c.Player.stop();
+    await f.advance(10);
+  }
+  assert.ok(f.saw(/解码器那一侧的失败，第 4 次/));
+  assert.equal(f.c.Player.decoderDead(), false, "one file, four times");
+
+  /* A stall with an empty buffer is the link, however often. */
+  const e = player();
+  await e.start();
+  e.v.currentTime = 30; e.v.readyState = 2; buffered(e, 0, 30.2); e.v.fire("timeupdate");
+  for (let i = 0; i < 12 && !e.errors().length; i++) { await e.advance(16000); }
+  assert.equal(e.errors().length, 1);
+  assert.equal(e.c.Player.decoderDead(), false);
+  assert.ok(!e.saw(/解码器那一侧的失败/));
+  check("C7GX / ZFWJ: data in the buffer and no picture over several files is the decoder; kept across videos, wiped by a moving picture or half an hour; an empty buffer never counts");
+}
+
 /* ======== app.js ======== */
 function app() {
   const src = source("app.js");
@@ -400,6 +466,7 @@ function app() {
     HoldSpeed: { create: () => ({ key: () => false, begin() {}, cancel() {}, interrupt() {} }) },
     Nav: { onKey() {}, onBack() {}, KEY: {}, reset() {}, current: () => null },
     Player: { on(fn) { handler = fn; }, mode: () => "mse", stop() {}, timings: () => "", hasPosition: () => false, position: () => 0, startTiming() {},
+              decoderDead: () => !!out.decoderDead,
               badFilesFor: () => [], learnRoute() {}, pickDashVideo: () => null, playDash() {}, rate: () => 1,
               playProgressive(url, at) { out.progPlays.push(url); } },
     Settings: { get: (k, d) => d, set() {}, savedQnCap: () => 120 },
@@ -505,6 +572,28 @@ function app() {
   assert.ok(a.out.lines.some((l) => /不算出事（稿件没了）：BV1x t 重取播放地址答 -404/.test(l)));
   assert.equal(a.out.failOuts, 3);
   check("app.js: offline and short-file exits are final (no restart, no durl); a -404 on refetch is 「稿件没了」, not uploaded");
+}
+
+/* ---- the decoder takes nothing: said as that, not as the durl's 403 ---- */
+{
+  const DEAD = "电视的解码器没反应了，换视频也一样——退出 App 重新打开；还不行就把电视关机再打开";
+  const fresh = () => ({ cid: 9, route: "dash", startMs: 0, downgraded: true, refused: true, progTried: true, detail: { bvid: "BV1x", title: "t", cid: 9 }, urls: [] });
+  const a = app();
+  a.out.decoderDead = true;
+  a.T.setPlaying(fresh());
+  a.handler()("error", "卡死无进展，重载阶梯用尽");
+  assert.deepEqual(a.out.troubles, [DEAD]);
+  assert.equal(a.out.failOuts, 1);
+  assert.ok(a.out.lines.some((l) => /有声退出（解码器没反应；渐进式 403 被拒）/.test(l)), a.out.lines.join(" | "));
+  /* A network that hung stays the network's; without the evidence 403 stays 403. */
+  a.T.setPlaying(fresh());
+  a.handler()("error", "网络卡住（分段请求吊着没回），重载阶梯用尽");
+  assert.match(a.out.troubles[1], /^网络一直不顺/);
+  a.out.decoderDead = false;
+  a.T.setPlaying(fresh());
+  a.handler()("error", "卡死无进展，重载阶梯用尽");
+  assert.match(a.out.troubles[2], /^视频流被拒绝（403）/);
+  check("app.js: a dead decoder is told as that (reopen the app, restart the set); a hung network and a real 403 keep their own words");
 }
 
 /* ---- nstyr8q8: a single-file-only video refused under the web token ---- */

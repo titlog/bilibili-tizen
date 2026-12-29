@@ -199,6 +199,11 @@
     var NET_STUCK = "网络一直不顺，视频数据下不来——检查一下电视的网络，或者过一会儿再试";
     function netStuck(data) { return /^网络卡住/.test(String(data || "")); }
 
+    /* The set's decoder stopped answering, whatever file it is given
+     * (Player.decoderDead). Waiting and another video do not help; the owner
+     * restarting the app or the set is the one thing left to try. */
+    var DECODER_DEAD = "电视的解码器没反应了，换视频也一样——退出 App 重新打开；还不行就把电视关机再打开";
+
     /* Errors used to be terminal: the only escape from "加载失败" was to switch
      * tab and come back. */
     function showError(message, retry, notFault) {
@@ -9510,7 +9515,7 @@
                     return;
                 }
                 report("player", "原地重启后仍然出错，退出：" + data);
-                playTrouble(netStuck(data) ? NET_STUCK : "播放错误：" + data, netStuck(data) ? "网络卡住，原地重启后仍然出错" : undefined);
+                playTrouble(netStuck(data) ? NET_STUCK : Player.decoderDead() ? DECODER_DEAD : "播放错误：" + data, netStuck(data) ? "网络卡住，原地重启后仍然出错" : undefined);
                 failOut();
                 return;
             }
@@ -9655,13 +9660,21 @@
             var refused = playing.refused || String(data).indexOf("403") >= 0;
             /* DASH died of hung requests: the network, whatever the durl answered. */
             var stuck = netStuck(playing.dashWhy) || netStuck(data);
+            /* …or of a decoder that takes nothing: the same, the durl's 403 is
+             * not why there is no picture (C7GX, ZFWJ — player.js). */
+            var dead = !stuck && Player.decoderDead();
             /* The viewer gets a toast; the log used to get nothing — an exit
              * that cannot be found afterwards reads as a hang that never
              * ended. */
-            report("player", "所有路都试过，有声退出（" + (stuck ? "DASH 网络卡住；渐进式 " : "") +
+            report("player", "所有路都试过，有声退出（" + (stuck ? "DASH 网络卡住；渐进式 " : dead ? "解码器没反应；渐进式 " : "") +
                    (refused ? "403 被拒" : String(data)) + "）");
             if (stuck) {
                 playTrouble(NET_STUCK, "网络卡住，渐进式 " + (refused ? "403" : data));
+                failOut();
+                return;
+            }
+            if (dead) {
+                playTrouble(DECODER_DEAD);
                 failOut();
                 return;
             }

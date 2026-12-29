@@ -260,7 +260,7 @@ var Player = (function () {
         var at = v.currentTime || 0;
         var end = at + bufferedAhead(v);   /* the buffered edge ahead of the playhead */
         var moved = false;
-        if (at > watchdogPos + 0.3) { watchdogPos = at; moved = true; }
+        if (at > watchdogPos + 0.3) { watchdogPos = at; moved = true; pictureMoved(); }
         if (end > watchdogSeen + 0.3) { watchdogSeen = end; moved = true; }
         if (moved) { watchdogAt = now; return; }
 
@@ -329,14 +329,53 @@ var Player = (function () {
             var cut = videoIndexEnd(at);
             if (cut && isFinite(dur) && dur - cut > 10) { shortVideo(cut, dur, at); return; }
         }
+        /* The media is here — the element says so itself (readyState), seconds
+         * of it ahead — and the playhead does not move: not a link of any kind. */
+        var dataHere = !decoderStuck && !hang && v.readyState >= 3 && bufferedAhead(v) >= 3;
+        if (decoderStuck || dataHere) { noteDecoderFail("数据在缓冲区里、画面不走"); }
         log("卡住 " + Math.round(need / 1000) + " 秒无错误也无进展，" +
-            (decoderStuck ? "数据在缓冲区里而首帧出不来，是解码卡住" : hang ? "分段请求吊着没回（网络或 CDN）" : "当作断连") + "，走重载阶梯" +
+            (decoderStuck ? "数据在缓冲区里而首帧出不来，是解码卡住" : dataHere ? "数据在缓冲区里而画面不走，是解码卡住" : hang ? "分段请求吊着没回（网络或 CDN）" : "当作断连") + "，走重载阶梯" +
             "（t=" + (v.currentTime || 0).toFixed(1) + "s" +
             " readyState=" + v.readyState +
             " 缓冲区间=" + bufferedRanges(v) + "）");
         if (!recoverFromDecodeFailure("卡死无进展", hang)) {
             emit("error", hang && incidentHangs >= 2 ? "网络卡住（分段请求吊着没回），重载阶梯用尽" : "卡死无进展，重载阶梯用尽");
         }
+    }
+
+    /* The set's decoder, not any one video (2026-12-29). C7GX (Tizen 5.5,
+     * 12-22): every video stopped at t≈0.7 s with up to 75 s buffered and
+     * readyState 4, in hev1, hvc1 and avc1, from qn80 down to qn16, one video
+     * after another. ZFWJ (Tizen 6.0, 12-27): the same at 0.0 s, with 3016 /
+     * 3015 in between. The ladder ran out, the last-resort durl was refused as
+     * it always is, and the screen said 「视频流被拒绝（403）——可能是临时限流」
+     * — wait, or try another video — when neither could help.
+     *
+     * Failures that say the bytes came and were not decoded are kept across
+     * videos (ZFWJ's ended after two each), thirty minutes at most, and ten
+     * seconds of moving picture wipe them. Three of them, over two different
+     * files or tiers, is the set: one bad file cannot get there alone. */
+    var decoderFails = [], movedTicks = 0;
+    function noteDecoderFail(what) {
+        var now = new Date().getTime(), v = lastDash && lastDash.dash && lastDash.dash.video && lastDash.dash.video[0];
+        movedTicks = 0;
+        decoderFails = decoderFails.filter(function (f) { return now - f.at < 1800000; });
+        decoderFails.push({ at: now, key: (lastDash ? lastDash.family + "/" + (lastDash.capId || "") : "") + "/" + fileTokenOf(v && v.urls && v.urls[0]) });
+        if (decoderFails.length <= 20) {
+            log("解码器那一侧的失败，第 " + decoderFails.length + " 次（" + what + "）" + (decoderDead() ? " —— 换了文件也一样，像是这台电视的解码器没反应" : ""));
+        }
+    }
+    function pictureMoved() {
+        if (++movedTicks >= 10 && decoderFails.length) { decoderFails = []; }
+    }
+    function decoderDead() {
+        var now = new Date().getTime(), keys = {}, kinds = 0, n = 0;
+        decoderFails.forEach(function (f) {
+            if (now - f.at >= 1800000) { return; }
+            n++;
+            if (!keys[f.key]) { keys[f.key] = true; kinds++; }
+        });
+        return n >= 3 && kinds >= 2;
     }
 
     /* The discriminating experiment the DASH path never had. Progressive
@@ -952,6 +991,7 @@ var Player = (function () {
                 log("媒体元素无码错误紧跟在解码重载之后，当作同一事件忽略");
                 return;
             }
+            if (lastDash) { noteDecoderFail("媒体元素出错 " + (code || "?")); }
             emit("error", "video element error " + (code || "?"));
         });
     }
@@ -2519,6 +2559,8 @@ var Player = (function () {
         var now = new Date().getTime();
         if (now - lastDecodeFailAt < 3000) { return lastDecodeHandled; }
         lastDecodeFailAt = now;
+        /* A stall was noted by the watchdog, which knows whether data was there. */
+        if (!hang && /^code=301[56]\b|^video element error/.test(why)) { noteDecoderFail(why.slice(0, 40)); }
 
         /* Whatever rung fires next, the screen must say the player is on it.
          * A minute of self-rescue that looks identical to a crash is what got
@@ -3605,6 +3647,8 @@ var Player = (function () {
          * while a video plays. AVPlay says nothing about its buffer, so it
          * is never "steady" here: no evidence, no extra requests. */
         steady: function () { return steadyWhy() === ""; },
+        /* The set stopped decoding, whatever it is given (see noteDecoderFail). */
+        decoderDead: decoderDead,
         /* "" when steady, otherwise what failed — for the 预取=无 note. */
         steadyWhy: steadyWhy,
         isPaused: function () {
