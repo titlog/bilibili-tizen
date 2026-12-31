@@ -33,6 +33,10 @@ SELFTEST=false
 # the app to the background for over a minute (tizen run another app) and bring
 # it back, or switch the set off and on with its remote.
 [ "$1" = "--wakereal" ] && SELFTEST='"wakereal"'
+# --uhd: 4K on a set that cannot say what its panel is (selftest.js, 2026-12-31,
+# issue #26) — a 4K HEVC file from this machine plays, one the decoder chokes on
+# drops to 1080P. Needs: node tools/uhd-verify.mjs --serve
+[ "$1" = "--uhd" ] && SELFTEST='"uhd"'
 # BILI_UPDATE_MANIFEST=http://<this machine>:<port>/manifest.json: where this
 # development build looks for updates (update.js honours it only when REPORT_TO
 # is set) — to test self-update on the set. Reset on exit like the rest.

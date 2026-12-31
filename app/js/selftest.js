@@ -3387,8 +3387,54 @@ var SelfTest = (function () {
         }, 900000, "15 分钟了页面没有重新加载"]
     ];
 
+    /* --uhd (2026-12-31, issue #26): no account here gets 4K from bilibili, so
+     * the files come from tools/uhd-verify.mjs --serve on the machine the log
+     * goes to. The set is told to forget what it knows about its panel. */
+    var uh = { sets: null, t0: 0 };
+    function uhLoad(which) {
+        var dash = JSON.parse(JSON.stringify(uh.sets[which]));
+        uh.t0 = new Date().getTime();
+        Player.startTiming();
+        Player.playDash(dash, 0);
+    }
+    function uhSize() { var v = document.getElementById("html5-video"); return v.videoWidth + "x" + v.videoHeight; }
+    function uhAt() { return document.getElementById("html5-video").currentTime || 0; }
+    var uhdSteps = [
+        ["电脑上的 4K 测试片拿得到", 3000, function () {
+            if (uh.sets) { return null; }
+            if (!uh.asked) {
+                uh.asked = true;
+                var x = new XMLHttpRequest();
+                x.open("GET", REPORT_TO.replace(/:\d+.*$/, "") + ":8103/sets.json");
+                x.onload = function () { try { uh.sets = JSON.parse(x.responseText); } catch (e) {} };
+                x.send();
+            }
+            return WAIT;
+        }, 15000, "15 秒没拿到：先开 node tools/uhd-verify.mjs --serve"],
+        ["当作答不上面板分辨率：解码器说放得了，放开 4K", 200, function () {
+            post("硬件分辨率：" + Player.hardwareProbe());
+            var s = Player.uhd(true);
+            return s.on ? null : "没放开：" + JSON.stringify(s);
+        }],
+        ["4K HEVC 放得出来，播过 10 秒", 500, function () {
+            if (!uh.t0) { uhLoad("good"); return WAIT; }
+            return uhSize() === "3840x2160" && Player.uhd().proven ? null : WAIT;
+        }, 40000, function () { return uhSize() + "，播到 " + uhAt().toFixed(1) + "s，" + JSON.stringify(Player.uhd()); }],
+        ["解码器解不了的 4K：退到 1080P 接着放", 500, function () {
+            if (!uh.bad) { uh.bad = true; Player.stop(); Player.uhd(true); uhLoad("broken"); uh.from = 0; return WAIT; }
+            return Player.uhd().off && uhSize() === "1920x1080" && uhAt() > 3 ? null : WAIT;
+        }, 60000, function () { return uhSize() + "，播到 " + uhAt().toFixed(1) + "s，" + JSON.stringify(Player.uhd()); }],
+        ["退回以后下一个视频不再试 4K", 500, function () {
+            if (!uh.next) { uh.next = true; post("从开始放坏的 4K 到 1080P 放了 3 秒，一共 " + (new Date().getTime() - uh.t0) + "ms"); Player.stop(); uhLoad("good"); return WAIT; }
+            if (uhAt() < 3) { return WAIT; }
+            Player.stop(); try { localStorage.removeItem("bili.uhd"); } catch (e) {}
+            return uhSize() === "3840x2160" ? "又放了 4K" : null;
+        }, 30000]
+    ];
+
     function run() {
         var i = 0, failures = 0;
+        if (SELFTEST === "uhd") { steps = uhdSteps; window.__stNoHistory = true; }
         if (SELFTEST === "subtitles") { steps = controlSteps; window.__stNoHistory = true; }
         if (SELFTEST === "dmperf") { steps = dmperfSteps; }
         if (SELFTEST === "tokenswap") { steps = swapSteps; }

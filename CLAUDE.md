@@ -56,6 +56,7 @@ zsh tools/deploy.sh --selftest  # 同上，构建自己走一遍全流程并上�
 zsh tools/deploy.sh --tokenswap # 只测「播放中 web 令牌被拒 → 换强令牌」和「排头失手、下一台 403」（约 1 分钟，给 CDN 两个坏请求）
 zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，使用真实媒体
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
+zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
 BILI_UPDATE_MANIFEST=… zsh tools/deploy.sh --wakereal  # 同上走真的挂起：查到测试版本后切到别的应用一分多钟再切回来，网络通了应当重新加载
@@ -193,12 +194,18 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 - **只有单个文件的老稿件被拒、又没有 DASH**（2026-12-13，nstyr8q8，qn=16）：DASH 兜底失败后先问一次 app 端点强令牌的单文件
   （`API.playurlProgressiveStrong`，fnval=1），走 AVPlay；没有才退出，屏幕说「这个视频 B 站只给了单个文件，而那个文件被服务器拒绝了（403）」，不再是英文的
   「播放失败：no dash streams」。app 端点对这种稿件给不给单文件、CDN 认不认，**没在真稿件上验证过**。`netfail-verify` 卡着。
-- **老 Tizen 放不出 4K**（2026-12-13）：拿到过 qn=120 的 22 台电视里，Tizen 3–6.5 的 15 台一次都没切到 2160，Tizen 9/10 的 7 台都切到过。
-  Shaka 4.12.5 在 Tizen 上把硬件分辨率先定成 1920x1080，只有 `webapis.systeminfo.getMaxVideoResolution` 或 `productinfo.is8K/isUdPanelSupported`
-  答了才放宽，中间抛错就是 1920x1080；另一道闸是带尺寸的 `isTypeSupported`。现在每次加载后对照清单和 Shaka 留下的，**被丢的那档**记一行
-  `画质：清单最高 qn120 …，播放器能用的最高 …；被硬件分辨率上限挡住 …（webapis 每一步的回答）/ 解码问询说不行…；带尺寸问解码器：…`（每个视频一次），
-  面板「画质」不再列这台播放器用不了的档，观众自己选的档被丢了就提示一次。**哪道闸、面板是不是 4K 都还没有老电视的日志**；
-  `productinfo` 多半要 `http://developer.samsung.com/privilege/productinfo` 权限（没核对），权限只能随重装加，所以没有绕过检测。`video-quality-verify` 卡着。
+- **老 Tizen 放不出 4K**（2026-12-13 发现，12-31 查清并修，1.6.12，issue #26：QN95B、Tizen 6.5、大会员，最高只有 1080P+）：拿到过 qn=120 的电视里
+  Tizen 3–7 一台都没切到过 2160，9/10 的都切到过。原因是**面板分辨率那道闸**：Shaka 4.12.5 在 Tizen 上先定 1920x1080，要 `webapis.systeminfo.getMaxVideoResolution`
+  （Tizen 9 有）或 `productinfo.is8K/isUdPanelSupported` 答了才放宽；后两个要 `productinfo` 权限，没有就抛 SecurityError（三星文档），我们没有，权限也只能随重装加。
+  **超过上限的档 Shaka 直接从清单里删掉，根本不问解码器**（桌面上用同一份 Shaka 装成 Tizen 量过：`isTypeSupported` 没被问过 3840）——
+  所以 1.6.7–1.6.11 日志里那句「解码问询说不行、整条删掉」是记错了，读旧日志时当「面板那道闸」看。
+  现在（`player.js` 的 `openUhd`）：**面板答不上来就由解码器决定**，放视频前 `setMaxHardwareResolution(3840, 2160)`（直播和它共用一个播放器，开直播前放回 1920x1080，直播照旧），Shaka 照样逐条带尺寸问 `isTypeSupported`，说不行的还是删。
+  不放开的：面板答了（不管答什么）、Tizen 6.0 以下（内存常只剩几十 MB）、解码器连 99999x99999 都说行。解码器说行也可能放不了：放满 10 秒之前解码失败一次，
+  就直接退到下一档接着放（`uhdGiveUp`，不走原样重载那几级），这次运行不再给 4K；试到一半应用没了也算一次；两次以后 30 天不试（localStorage `bili.uhd`）。
+  日志：`4K：电视答不上面板分辨率（…），解码器说放得了 HEVC 4K，按解码器的来`（或者为什么不放开）、`4K：放了 10 秒，这台放得了`、`4K：…这台放不了…换到 qn112`；
+  被丢的档每个视频记一次 `画质：清单最高 qn120 …，播放器能用的最高 …；超过面板分辨率上限 … / 解码器说放不了 … / Shaka 挑档时去掉 …；带尺寸问解码器：…`，
+  面板「画质」不列它们。**真的 Tizen 6–8 上还没看到放出来**，等日志里的 `画质切到 3840x2160`。`video-quality-verify` 卡着；
+  `node tools/uhd-verify.mjs`（真 Chrome、真 Shaka，九种电视，要 ffmpeg，不在 check.sh 里）、`zsh tools/deploy.sh --uhd`（先开 `node tools/uhd-verify.mjs --serve`，电脑发片，不用大会员）。
   渐进式的回答也记 `deadline`，DASH 全灭后的最后一手用它之前先验（11-15：挂起 11 小时醒来，放了睡前那份地址，必然 403）。
 - **「拼不出播放清单」那一行写着缺的是哪一侧**（`Mpd.shape`：视频 / 音频各几条、有索引的几条、上限内能用的、有没有 flac / 杜比）。
   11-14/15 两台电视 DASH 一开始就拼不出、渐进式被 403，屏幕上说「可能是临时限流」—— 等多久都不会好，现在说「播放地址不完整，换一个视频」。
@@ -435,7 +442,7 @@ tools/
                       页签的重试链 / 请求、等网络跨过挂起时从醒来重算（心跳在跳的慢失败不算挂起）；卡发布
   subtitle-controls-verify.mjs  面板里的字幕开关、选轨、语言偏好、迟到的响应作废；卡发布
   video-quality-verify.mjs    面板「画质」：一档一个结果、只管这个视频（到得了 player.js、不动设置页）、换了上限的预取不用、
-                              播放器丢掉的档不列；被丢的档是哪道闸丢的（硬件分辨率 / 解码问询）记一次；卡发布
+                              播放器丢掉的档不列；被丢的档是为什么丢的（面板上限 / 解码器 / Shaka 自己挑掉）记一次；卡发布
   autonext-verify.mjs         自动连播：分 P / 合集 / 番剧直接接着放、推荐照旧倒计时、片尾 20 秒预取、剩下的全在缓冲里算稳；卡发布
   hold-speed-verify.mjs       长按确认 2 倍速：短按、长按、连发、缓冲、播放器打断、覆盖层、播完（走 app.js 的 ended）、连发测量；卡发布
   livedm-verify.mjs   直播弹幕：inflate 对 zlib、拆包、过滤、连接重试 / 放弃（假 socket 假时钟）；--live 连一个真房间；卡发布

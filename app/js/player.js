@@ -260,7 +260,7 @@ var Player = (function () {
         var at = v.currentTime || 0;
         var end = at + bufferedAhead(v);   /* the buffered edge ahead of the playhead */
         var moved = false;
-        if (at > watchdogPos + 0.3) { watchdogPos = at; moved = true; pictureMoved(); }
+        if (at > watchdogPos + 0.3) { watchdogPos = at; moved = true; pictureMoved(); uhdTick(); }
         if (end > watchdogSeen + 0.3) { watchdogSeen = end; moved = true; }
         if (moved) { watchdogAt = now; return; }
 
@@ -355,10 +355,11 @@ var Player = (function () {
      * videos (ZFWJ's ended after two each), thirty minutes at most, and ten
      * seconds of moving picture wipe them. Three of them, over two different
      * files or tiers, is the set: one bad file cannot get there alone. */
-    var decoderFails = [], movedTicks = 0;
+    var decoderFails = [], movedTicks = 0, decoderFailAt = 0;
     function noteDecoderFail(what) {
         var now = new Date().getTime(), v = lastDash && lastDash.dash && lastDash.dash.video && lastDash.dash.video[0];
         movedTicks = 0;
+        decoderFailAt = now;
         decoderFails = decoderFails.filter(function (f) { return now - f.at < 1800000; });
         decoderFails.push({ at: now, key: (lastDash ? lastDash.family + "/" + (lastDash.capId || "") : "") + "/" + fileTokenOf(v && v.urls && v.urls[0]) });
         if (decoderFails.length <= 20) {
@@ -1034,6 +1035,7 @@ var Player = (function () {
     /* late: called as Player.stop (the viewer leaving), not as the start of a new session. */
     function reset(late) {
         cancelHoldRate("reset");
+        uhdLeft();
         rateStale = false;
         liveErrDone();
         mseGeneration++;
@@ -1250,6 +1252,7 @@ var Player = (function () {
         player.attach(el("html5-video"));
         var cfg = shakaConfig();
         player.configure(cfg);
+        try { openUhd(player); } catch (eU) { log("4K 那道问询没做成：" + (eU && eU.message)); }
         /* Once per run, right after engine:/account:. A config experiment whose
          * arms cannot be told apart in the log afterwards is unreadable — every
          * session stamps which knobs it ran with, from the object actually
@@ -2563,6 +2566,17 @@ var Player = (function () {
         /* A stall was noted by the watchdog, which knows whether data was there. */
         if (!hang && /^code=301[56]\b|^video element error/.test(why)) { noteDecoderFail(why.slice(0, 40)); }
 
+        /* 4K on trial on this set: straight to the tier below. The rungs under
+         * here would load the same 4K file once more before trying another. */
+        var under4k = !hang && now - decoderFailAt < 1000 ? uhdGiveUp("解码失败（" + why + "）", lastDash.dash) : 0;
+        if (under4k) {
+            lastDecodeHandled = true;
+            incidentAt = now;
+            emit("status", "这台电视放不了 4K，换成 1080P…");
+            playDashWithShaka(lastDash.dash, haveTime ? lastTime : (lastDash.startMs || 0), true, null, under4k);
+            return true;
+        }
+
         /* Whatever rung fires next, the screen must say the player is on it.
          * A minute of self-rescue that looks identical to a crash is what got
          * the app force-quit on 08-04 and complained about on 08-09; the log
@@ -2948,6 +2962,7 @@ var Player = (function () {
             emit("error", "这台设备的浏览器内核不支持 DASH 播放");
             return;
         }
+        uhdLimit(player, true);
         player.configure({ streaming: { bufferingGoal: bufGoal, bufferBehind: bufBehind } });
         if (bufGoal !== 72) {
             log("最高一档 " + (topBw / 1000000).toFixed(1) + " Mbit/s，前方缓冲压到 " + bufGoal + " 秒、身后留 " + bufBehind + " 秒");
@@ -3031,6 +3046,14 @@ var Player = (function () {
              * the host, not the file and not a refusal. */
             function loadLadder(net) {
                 var failWord = net ? "没连上" : "被拒";
+
+                /* Category 3 is the media itself: 4K on trial, refused while loading. */
+                var under4k = !net && e && e.category === 3 ? uhdGiveUp("加载时解码失败（" + describeShakaError(e) + "）", dash) : 0;
+                if (under4k) {
+                    emit("status", "这台电视放不了 4K，换成 1080P…");
+                    playDashWithShaka(dash, startMs, true, null, under4k);
+                    return;
+                }
 
                 /* A refusal from a host we only just blacklisted is worth one
                  * immediate rebuild — preferGoodHosts changes the lead. Keyed on
@@ -3245,6 +3268,7 @@ var Player = (function () {
             if (!player) { emit("error", "这台设备的浏览器内核不支持这种播放"); return; }
             /* A live window is a few seconds wide; the on-demand 72 s goal
              * means nothing here. playDashWithShaka sets its own on every load. */
+            uhdLimit(player, false);
             player.configure({ streaming: { bufferingGoal: 10, bufferBehind: 10 } });
             bindLiveElement();
             var v = el("html5-video");
@@ -3298,13 +3322,13 @@ var Player = (function () {
      * that were offered qn=120, none of the 15 on Tizen 3–6.5 ever switched
      * to a 2160 picture and all 7 on Tizen 9/10 did. Asked the same way, once
      * per run, so the log says which step failed. */
-    var hwProbe = "";
+    var hwProbe = "", hwAnswer = null;   /* {width, height} as answered, null: no answer */
     function hardwareResolutionProbe() {
         if (hwProbe) { return hwProbe; }
-        var out = [];
+        var out = [], threw = false;
         function step(name, fn) {
             try { var r = fn(); out.push(name + "=" + (r && typeof r === "object" ? (r.width + "x" + r.height) : String(r))); return r; }
-            catch (e) { out.push(name + " 抛错（" + ((e && (e.name || "")) + " " + (e && e.message || "")).trim() + "）"); return undefined; }
+            catch (e) { threw = true; out.push(name + " 抛错（" + ((e && (e.name || "")) + " " + (e && e.message || "")).trim() + "）"); return undefined; }
         }
         if (typeof webapis === "undefined") {
             hwProbe = "没有 webapis 对象 → Shaka 按 1920x1080";
@@ -3313,6 +3337,7 @@ var Player = (function () {
         var si = webapis.systeminfo, pi = webapis.productinfo, res = null;
         if (si && si.getMaxVideoResolution) {
             res = step("systeminfo.getMaxVideoResolution", function () { return si.getMaxVideoResolution(); });
+            if (res && res.width) { hwAnswer = res; }
         } else {
             out.push("没有 systeminfo.getMaxVideoResolution");
             if (!pi) { out.push("没有 productinfo"); }
@@ -3321,22 +3346,128 @@ var Player = (function () {
                 var ud = !k8 && pi.isUdPanelSupported ? step("isUdPanelSupported", function () { return pi.isUdPanelSupported(); }) : undefined;
                 if (!k8 && !pi.isUdPanelSupported) { out.push("没有 isUdPanelSupported"); }
                 res = k8 ? { width: 7680, height: 4320 } : ud ? { width: 3840, height: 2160 } : null;
+                /* One exception anywhere and Shaka stops at 1920x1080, whatever the other call said. */
+                if (threw) { res = null; } else { hwAnswer = res || (ud === false ? { width: 1920, height: 1080 } : null); }
             }
         }
         hwProbe = out.join("，") + " → Shaka 按 " + (res && res.width ? res.width + "x" + res.height : "1920x1080");
         return hwProbe;
     }
 
+    /* 4K on a set that cannot say what its panel is (issue #26, 2026-12-31:
+     * QN95B, Tizen 6.5, 大会员, nothing above 1080P+). webapis.productinfo
+     * wants a privilege this app was never installed with, so every set before
+     * Tizen 9 throws or has no such call; Shaka then takes 1920x1080 and throws
+     * the 4K tier away *without asking the decoder* (measured with the vendored
+     * Shaka on a desktop: isTypeSupported is never called with 3840). A Tizen
+     * 6.0 set said yes to that same HEVC file in our own log line (dkkrv284).
+     *
+     * So where there is no answer, the decoder decides: Shaka's limit goes to
+     * 3840x2160 and its sized isTypeSupported — the question YouTube asks these
+     * sets — still drops what the set says no to. Not where the panel did
+     * answer; not under Tizen 6.0, whose sets run with tens of MB free
+     * (douyin-tizen, 12-31); not where the decoder says yes to any size.
+     *
+     * A yes can be wrong. Until ten seconds of 4K have moved on this set, one
+     * decoder failure takes 4K away for the run and the video goes on at the
+     * tier below (uhdGiveUp); the same with the app gone in the middle of the
+     * first try. Twice, and it is not tried again for thirty days. */
+    var UHD_KEY = "bili.uhd", UHD_REST = 30 * 86400000;
+    var uhd = { on: false, off: false, proven: false, trying: false };
+    function uhdNote(v) {
+        try {
+            if (v === undefined) { return JSON.parse(localStorage.getItem(UHD_KEY) || "{}") || {}; }
+            if (v) { localStorage.setItem(UHD_KEY, JSON.stringify(v)); } else { localStorage.removeItem(UHD_KEY); }
+        } catch (e) {}
+        return {};
+    }
+    /* bilibili labels 4K as level 4.0 from the app endpoint and 5.x from the
+     * web one; a yes to either will do, Shaka asks again per file. */
+    function sizedYes(w, h) {
+        return ["L153", "L120"].some(function (level) {
+            try { return MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.' + level + '.90"; width=' + w + "; height=" + h + "; framerate=25"); }
+            catch (e) { return false; }
+        });
+    }
+    /* Put away while on trial, and killed there: not 4K's doing. */
+    document.addEventListener("visibilitychange", function () { if (document.hidden) { uhdLeft(); } });
+    function openUhd(player) {
+        var m = /Tizen\s(\d+)/.exec(navigator.userAgent || ""), said = hardwareResolutionProbe();
+        if (!m || hwAnswer || !player.setMaxHardwareResolution) { return; }
+        var n = uhdNote(), why = "";
+        if (n.trying) {          /* the app went away during the first try */
+            n = { fails: (n.fails || 0) + 1, at: n.trying };
+            uhdNote(n);
+        }
+        if (n.at && new Date().getTime() - n.at > UHD_REST) { n = {}; uhdNote(null); }
+        if (Number(m[1]) < 6) { why = "Tizen 6.0 以下内存小，不放开"; }
+        else if ((n.fails || 0) >= 2) { why = "这台放 4K 失败过 " + n.fails + " 次，先不试"; }
+        else if (!sizedYes(3840, 2160)) { why = "解码器说放不了 HEVC 4K"; }
+        else if (sizedYes(99999, 99999)) { why = "解码器对什么尺寸都说行，不能信"; }
+        if (!why) { uhd.on = true; }
+        log("4K：电视答不上面板分辨率（" + said + "），" + (why || "解码器说放得了 HEVC 4K，按解码器的来"));
+    }
+    /* Before every load: videos only. A live room goes through the same player
+     * and keeps the limit it always had — over it, AVPlay takes the room. */
+    function uhdLimit(player, video) {
+        if (uhd.on) { player.setMaxHardwareResolution(video ? 3840 : 1920, video ? 2160 : 1080); }
+    }
+    /* Playing the 4K tier now, as far as anything here can tell. */
+    function uhdPlaying() {
+        var v = el("html5-video"), t = shakaPlayer ? currentVideoTrack(shakaPlayer) : null;
+        return Math.min(v.videoWidth || 0, v.videoHeight || 0) > 1080 || !!(t && Math.min(t.width || 0, t.height || 0) > 1080);
+    }
+    var uhdMoved = 0;
+    function uhdTick() {         /* every second the playhead moved */
+        if (!uhd.on || uhd.proven || !uhdPlaying()) { return; }
+        if (!uhd.trying) {
+            uhd.trying = true;
+            var n = uhdNote(); n.trying = new Date().getTime(); uhdNote(n);
+        }
+        if (++uhdMoved < 10) { return; }
+        uhd.proven = true; uhd.trying = false;
+        uhdNote(null);
+        log("4K：放了 10 秒，这台放得了");
+    }
+    /* The viewer left, or the app was put away: not a failure. */
+    function uhdLeft() {
+        uhdMoved = 0;
+        if (!uhd.trying) { return; }
+        uhd.trying = false;
+        var n = uhdNote(); delete n.trying; uhdNote(n.fails ? n : null);
+    }
+    /* A decoder failure while 4K is still on trial: the tier to go on at, or 0
+     * when this is not that. */
+    function uhdGiveUp(what, dash) {
+        if (!uhd.on || uhd.proven || !uhdPlaying()) { return 0; }
+        var below = tierBelow(withoutBadFiles(dash), 120);
+        if (!below) { return 0; }
+        var n = uhdNote();
+        uhd.on = false; uhd.off = true; uhd.trying = false; uhdMoved = 0;
+        uhdNote({ fails: (n.fails || 0) + 1, at: new Date().getTime() });
+        shakaPlayer.setMaxHardwareResolution(1920, 1080);
+        log("4K：" + what + "，这台放不了，这次运行不再给 4K（第 " + ((n.fails || 0) + 1) + " 次），换到 qn" + below);
+        return below;
+    }
+    /* What Shaka is limited to, for noteTierCap. */
+    function hardwareLimit() {
+        if (!/Tizen/.test(navigator.userAgent || "")) { return { width: Infinity, height: Infinity }; }
+        if (uhd.on) { return { width: 3840, height: 2160 }; }
+        hardwareResolutionProbe();
+        return !uhd.off && hwAnswer ? hwAnswer : { width: 1920, height: 1080 };
+    }
+
     /* The decoder question Shaka's Tizen decodingInfo stand-in (BA()) asks:
      * the content type plus width/height/framerate/bitrate, to
      * MediaSource.isTypeSupported. */
-    function sizedQuestion(r) {
+    function sizedQuestion(r, answerOnly) {
         var fr = String(r.frameRate || "25"), f;
         if (fr.indexOf("/") > 0) { f = Number(fr.split("/")[0]) / (Number(fr.split("/")[1]) || 1); } else { f = Number(fr) || 25; }
         var q = 'video/mp4; codecs="' + r.codecs + '"; width=' + r.width + "; height=" + r.height +
                 "; framerate=" + Math.round(f * 1000) / 1000 + "; bitrate=" + r.bandwidth;
         var a;
         try { a = MediaSource.isTypeSupported(q) ? "是" : "否"; } catch (e) { a = "抛错"; }
+        if (answerOnly) { return a; }
         return r.width + "x" + r.height + " " + r.codecs + "@" + Math.round(f) + " " + Math.round(r.bandwidth / 1000) + "kbps=" + a;
     }
 
@@ -3357,24 +3488,32 @@ var Player = (function () {
             present[id] = true;
             if (variants[i].allowedByApplication !== false && variants[i].allowedByKeySystem !== false) { allowed[id] = true; }
         }
-        var filtered = [], restricted = [], kept = null;
+        /* Why a tier is missing. Shaka removes one over the hardware limit from
+         * the manifest outright, before asking the decoder — until 12-31 this
+         * line called those 「解码问询说不行」, and two weeks of logs pointed at
+         * the decoder. The decoder is asked here, and what it does not refuse is
+         * Shaka's own choice (a lower tier with more bits than the one above). */
+        var limit = hardwareLimit(), overLimit = [], refused = [], notChosen = [], kept = null;
         for (i = 0; i < built.length; i++) {
-            var key = String(built[i].id);
-            if (allowed[key]) { if (!kept) { kept = built[i]; } delete unusable[key]; continue; }
-            unusable[key] = built[i].height;
-            (present[key] ? restricted : filtered).push(built[i]);
+            var key = String(built[i].id), b = built[i];
+            if (allowed[key]) { if (!kept) { kept = b; } delete unusable[key]; continue; }
+            unusable[key] = b.height;
+            (present[key] || Math.max(b.width, b.height) > limit.width || Math.min(b.width, b.height) > limit.height ? overLimit
+                : sizedQuestion(b, true) !== "是" ? refused : notChosen).push(b);
         }
-        if (!filtered.length && !restricted.length) { return; }
+        var gone = overLimit.concat(refused, notChosen);
+        if (!gone.length) { return; }
         var top = built[0];
-        emit("tiercap", { dropped: filtered.concat(restricted).map(function (r) { return r.id; }), kept: kept ? kept.id : 0 });
+        emit("tiercap", { dropped: gone.map(function (r) { return r.id; }), kept: kept ? kept.id : 0 });
         var tellKey = badHostsScope + "|" + top.id + "|" + (kept ? kept.id : 0);
         if (tellKey === tierToldFor) { return; }
         tierToldFor = tellKey;
+        function qns(list) { return list.map(function (r) { return "qn" + r.id; }).join("/"); }
         log("画质：清单最高 qn" + top.id + "（" + top.width + "x" + top.height + " " + top.codecs + "），播放器能用的最高 " +
             (kept ? "qn" + kept.id + "（" + kept.width + "x" + kept.height + "）" : "没有") +
-            (restricted.length ? "；被硬件分辨率上限挡住 " + restricted.map(function (r) { return "qn" + r.id; }).join("/") +
-                "（" + hardwareResolutionProbe() + "）" : "") +
-            (filtered.length ? "；解码问询说不行、整条删掉 " + filtered.map(function (r) { return "qn" + r.id; }).join("/") : "") +
+            (overLimit.length ? "；超过面板分辨率上限 " + qns(overLimit) + "（" + (uhd.off ? "4K 放失败过，收回了" : hardwareResolutionProbe()) + "）" : "") +
+            (refused.length ? "；解码器说放不了 " + qns(refused) : "") +
+            (notChosen.length ? "；Shaka 挑档时去掉 " + qns(notChosen) + "（码率不比上一档低）" : "") +
             "；带尺寸问解码器：" + sizedQuestion(top));
     }
 
@@ -3476,6 +3615,16 @@ var Player = (function () {
         /* The steps of Shaka's Tizen hardware-resolution check on this set, for
          * --selftest (the log line only appears when a tier is dropped). */
         hardwareProbe: hardwareResolutionProbe,
+        /* 自测 --uhd、uhd-verify：现在这台对 4K 是什么态度；force 当作答不上面板分辨率、从没试过。 */
+        uhd: function (force) {
+            if (force) {
+                uhdNote(null); hwProbe = "自测：当作答不上来"; hwAnswer = null;
+                uhd = { on: false, off: false, proven: false, trying: false }; uhdMoved = 0;
+                var p = ensureShaka();
+                if (p) { p.setMaxHardwareResolution(1920, 1080); openUhd(p); }
+            }
+            return { on: uhd.on, off: uhd.off, proven: uhd.proven, trying: uhd.trying, note: uhdNote(), playing: uhdPlaying() };
+        },
 
         /* Both renderers must use the same TV-space rectangle. Remember it
          * through a stream rebuild: reset() may recreate the AVPlay object. */

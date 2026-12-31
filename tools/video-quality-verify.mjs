@@ -97,11 +97,11 @@ console.log("✓ video quality: choices per outcome, the pick reaches player.js 
 
 /* ---- player.js: which of Shaka's two Tizen gates dropped the top tier, said once ---- */
 {
-  const logs = [], events = [];
+  const logs = [], events = [], limits = [];
   let variants = [], sized = () => true;
   class FakeShaka {
     static isBrowserSupported() { return true; }
-    attach() {} configure() {} getConfiguration() { return { streaming: { retryParameters: {} } }; }
+    attach() {} configure() {} setMaxHardwareResolution(w, h) { limits.push(w + "x" + h); } getConfiguration() { return { streaming: { retryParameters: {} } }; }
     addEventListener() {}
     getNetworkingEngine() { return { registerRequestFilter() {}, registerResponseFilter() {} }; }
     load() { return Promise.resolve(); } unload() { return Promise.resolve(); }
@@ -143,26 +143,46 @@ console.log("✓ video quality: choices per outcome, the pick reaches player.js 
   const flush = async () => { for (let i = 0; i < 60; i++) { await Promise.resolve(); } };
   const variant = (id, h, allowed) => ({ video: { originalId: String(id), height: h }, allowedByApplication: allowed });
 
-  /* The hardware cap: the 4K variant is still in Shaka's manifest, not allowed. */
-  variants = [variant(120, 2160, false), variant(80, 1080, true), variant(64, 720, true)];
+  /* The panel limit on a Tizen 5.5: Shaka takes the 4K variant out of its
+   * manifest without asking the decoder, which would have said yes (12-31, the
+   * vendored Shaka on a desktop; uhd-verify runs the real one). */
+  variants = [variant(80, 1080, true), variant(64, 720, true)];
   c.Player.startTiming(); c.Player.playDash(dash(), 0); await flush();
   const line = logs.find((l) => /^画质：清单最高 qn120/.test(l)) || "";
-  assert.match(line, /^画质：清单最高 qn120（3840x2160 hvc1\.2\.4\.L153\.90），播放器能用的最高 qn80（1920x1080）；被硬件分辨率上限挡住 qn120（没有 systeminfo\.getMaxVideoResolution，is8KPanelSupported=false，isUdPanelSupported 抛错（SecurityError Permission denied） → Shaka 按 1920x1080）；带尺寸问解码器：3840x2160 hvc1\.2\.4\.L153\.90@30 14200kbps=是$/, line);
+  assert.match(line, /^画质：清单最高 qn120（3840x2160 hvc1\.2\.4\.L153\.90），播放器能用的最高 qn80（1920x1080）；超过面板分辨率上限 qn120（没有 systeminfo\.getMaxVideoResolution，is8KPanelSupported=false，isUdPanelSupported 抛错（SecurityError Permission denied） → Shaka 按 1920x1080）；带尺寸问解码器：3840x2160 hvc1\.2\.4\.L153\.90@30 14200kbps=是$/, line);
   assert.deepEqual([...c.Player.unusableQns()], [120]);
   assert.deepEqual(JSON.parse(JSON.stringify(events.find((e) => e.k === "tiercap").d)), { dropped: [120], kept: 80 });
   /* Same video, same answer: not logged again. */
   c.Player.playDash(dash(), 0); await flush();
   assert.equal(logs.filter((l) => /^画质：清单最高/.test(l)).length, 1, "said once per video");
-  /* The decoder gate: the variant is gone from Shaka's manifest. */
-  variants = [variant(80, 1080, true), variant(64, 720, true)];
-  sized = () => false;
-  const d2 = dash(); d2.video[0].urls = ["https://upos-hz-mirrorakam.akamaized.net/y/120" + Q];
+  assert.ok(logs.some((l) => /^4K：电视答不上面板分辨率（.*SecurityError.*Tizen 6\.0 以下内存小，不放开$/.test(l)), "and why this set is left at 1080P");
+  /* Within the limit, refused by the decoder; and a low tier with more bits
+   * than the one above it, which Shaka leaves out by itself (c645he9a). */
+  variants = [variant(64, 720, true)];
+  sized = (q) => !/width=1920/.test(q);
+  const d2 = dash(); d2.video = d2.video.filter((v) => v.id !== 120 && v.codecs[0] === "h");
+  d2.video.push(rep(16, "hvc1.1.6.L63.90", 640, 360, 2500000));
+  d2.video[0].urls = ["https://upos-hz-mirrorakam.akamaized.net/y/80" + Q];
   c.Player.stop(); c.Player.playDash(Object.assign(d2, { cid: 2 }), 0); await flush();
-  assert.ok(logs.some((l) => /^画质：清单最高 qn120.*播放器能用的最高 qn80（1920x1080）；解码问询说不行、整条删掉 qn120；带尺寸问解码器：3840x2160 .*=否$/.test(l)),
+  assert.ok(logs.some((l) => /^画质：清单最高 qn80.*播放器能用的最高 qn64（1280x720）；解码器说放不了 qn80；Shaka 挑档时去掉 qn16（码率不比上一档低）；带尺寸问解码器：1920x1080 .*=否$/.test(l)),
             logs.filter((l) => /^画质：/.test(l)).join(" | "));
   /* A later manifest whose 4K tier Shaka keeps clears the lesson. */
-  variants = [variant(120, 2160, true), variant(80, 1080, true), variant(64, 720, true)];
-  c.Player.stop(); c.Player.playDash(dash(), 0); await flush();
+  variants = [variant(120, 2160, true), variant(80, 1080, true), variant(64, 720, true), variant(16, 360, true)];
+  const d3 = dash(); d3.video.push(rep(16, "hvc1.1.6.L63.90", 640, 360, 300000));
+  c.Player.stop(); c.Player.playDash(d3, 0); await flush();
   assert.deepEqual([...c.Player.unusableQns()], []);
-  console.log("✓ 4K on old Tizen: the dropped tier, which gate dropped it (hardware cap with the probe's steps, or the decoder question), said once; a kept 4K clears it");
+  assert.deepEqual(limits, [], "a Tizen 5.5 keeps Shaka's own limit");
+  /* The same set as a Tizen 6.5 whose decoder takes 4K: the limit is lifted for
+   * a video and put back for a live room, which shares the player (12-31). */
+  c.navigator.userAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5)";
+  sized = (q) => !/width=99999/.test(q);
+  assert.equal(c.Player.uhd(true).on, true);
+  limits.length = 0;
+  c.Player.playDash(dash(), 0); await flush();
+  assert.equal(limits.at(-1), "3840x2160");
+  c.Player.stop(); c.Player.playLive("https://live.test/index.m3u8"); await flush();
+  assert.equal(limits.at(-1), "1920x1080", "a live room must keep the old limit");
+  c.Player.stop(); c.Player.playDash(dash(), 0); await flush();
+  assert.equal(limits.at(-1), "3840x2160", "and the next video gets it again");
+  console.log("✓ 4K on old Tizen: the dropped tier and what dropped it (the panel limit with the probe's steps, the decoder, Shaka's own choice), said once; a kept 4K clears it");
 }
