@@ -729,4 +729,52 @@ function app() {
   check("a feed across a suspension: a 17 h request or a retry 1500 s late starts the budget again (no error page, no incident); awake 25 s still ends on it; a slow failure with the heartbeat going is not a suspension");
 }
 
+/* ---- 直播的播放列表被拒（12-31，75fc99q5；11-21，a7t2vwf2）---- */
+{
+  /* Shaka 对直播的播放列表 0.1 秒一次地重问，403 了也一样：出画面一秒后开始，14 秒 122 次、没有一次答上，观众自己换走。 */
+  const LIVE = (h) => "https://d1--cn-gotcha208.bilivideo.com/live-bvc/1/live_1_2500/" + h + "?expires=1&qn=250";
+  const live = async () => {
+    const h = player();
+    h.c.Player.playLive(LIVE("index.m3u8"));
+    await h.advance(10);
+    h.v.fire("playing");
+    h.hiccup = (code, file, status) => h.sh.handlers.error({ detail: { category: 1, code, severity: 1, data: [LIVE(file), status] } });
+    h.shown = () => h.logs.filter((l) => /可恢复的错误/.test(l)).length;
+    return h;
+  };
+  let h = await live();
+  for (let i = 0; i < 60 && !h.errors().length; i++) { h.hiccup(1001, "index.m3u8", 403); await h.advance(110); }
+  assert.equal(h.errors().length, 1, "handed to app.js once");
+  assert.match(h.errors()[0], /^直播：播放列表连着 3\.\d 秒答 HTTP 403（\d+ 次），换一个地址$/);
+  assert.doesNotMatch(h.errors()[0], /code=3016|code=4032/, "a reconnect, not a tier or a codec");
+  assert.equal(h.shown(), 3, "written three times, then counted");
+
+  /* 中间答上过（两秒没再报）：重新数，不断开。 */
+  h = await live();
+  for (let k = 0; k < 4; k++) {
+    for (let i = 0; i < 15; i++) { h.hiccup(1001, "index.m3u8", 403); await h.advance(110); }
+    await h.advance(2500);
+  }
+  assert.deepEqual(h.errors(), []);
+  assert.ok(h.saw(/上面那个错误一共来了 15 次，前后 1\.5 秒/), h.logs.join(" | "));
+
+  /* 没有回答（1002）是网络，分段的 404 会随列表往前走掉：都不当播放列表被拒。日志照样只写三行。 */
+  for (const [code, file, status] of [[1002, "index.m3u8", undefined], [1001, "123.m4s", 404]]) {
+    h = await live();
+    for (let i = 0; i < 60; i++) { h.hiccup(code, file, status); await h.advance(110); }
+    assert.deepEqual(h.errors(), [], code + " " + file);
+    assert.equal(h.shown(), 3);
+    h.c.Player.stop();
+    assert.ok(h.saw(/上面那个错误一共来了 60 次/));
+  }
+
+  /* 观众按着暂停：不在这时候重连。 */
+  h = await live();
+  h.c.Player.pause();
+  assert.equal(h.c.Player.userPaused(), true);
+  for (let i = 0; i < 60; i++) { h.hiccup(1001, "index.m3u8", 403); await h.advance(110); }
+  assert.deepEqual(h.errors(), []);
+  check("live: a playlist refused for three seconds is a failure (new address), an answer in between / no answer / a segment / a pause is not; the same error is written three times and counted");
+}
+
 console.log(`net-failure: all ${checks} checks passed`);

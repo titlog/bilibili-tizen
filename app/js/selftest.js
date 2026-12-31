@@ -2468,6 +2468,51 @@ var SelfTest = (function () {
             post("直播间 " + st.room + " 的 TS 从 qn" + st.below + " 降到 qn" + st.used + "（" + st.fmt + "），出画面了");
             return done(null);
         }, 75000, "75 秒没降档出画面（看 live: 那几行）"],
+        /* 12-31, two Tizen 3.0 sets: 超清 playing on AVPlay, 4K / 原画 picked in
+         * the panel, refused — and the room closed. Made to order: the way in
+         * is refused once (one step down), then the panel raises 画质 a tier and
+         * that is refused as well. The room should come back to the tier that
+         * was playing. Needs a room with tiers whose FLV or TS answers here. */
+        ["直播：AVPlay 上在面板调高一档、放不了 → 回到刚才那档，时间在走", 300, function () {
+            var st = window.__stLiveRoom() || {}, p = probe.avRaise;
+            function done(r) {
+                window.__stLiveRefuseNext(false);
+                window.__stLiveNative(false);
+                for (var i = 0; i < p.hops; i++) { liveSwitch(-1); }
+                return r;
+            }
+            if (!p) {
+                p = probe.avRaise = { phase: "in", hops: 0, room: "", from: 0, token: 0 };
+                window.__stLiveRefuseNext();
+                window.__stLiveNative(true, "");
+                return WAIT;
+            }
+            if (visible("shell")) { return "退回了网格（看 live: 那几行）"; }
+            if (st.room === p.room || Player.mode() !== "avplay" || visible("player-loading") || !st.moved) { return WAIT; }
+            if (p.phase === "in") {
+                if (!st.steps || st.fmt === "HLS-fMP4") {
+                    if (p.hops >= 5) { post("连着 6 个直播间不是只有一档、就是 FLV 和 TS 都没答，跳过"); return done(null); }
+                    p.hops++;
+                    p.room = st.room;
+                    window.__stLiveRefuseNext();
+                    liveSwitch(1);
+                    return WAIT;
+                }
+                p.phase = "back";
+                p.from = st.used;
+                p.token = st.token;
+                window.__stLiveRefuseNext();
+                key(KEY.RIGHT);                                  /* 「弹幕与画质」 */
+                key(KEY.DOWN); key(KEY.DOWN); key(KEY.DOWN);     /* 画质 */
+                key(KEY.RIGHT);                                  /* one tier up */
+                return WAIT;
+            }
+            if (st.token < p.token + 2) { return WAIT; }
+            if (visible("live-dm")) { key(KEY.RETURN); }
+            if (st.used !== p.from) { return done("放不了之后是 " + st.fmt + " qn" + st.used + "，应该回到 qn" + p.from); }
+            post("直播间 " + st.room + " 调高之后放不了，回到 qn" + st.used + "（" + st.fmt + "），时间在走");
+            return done(null);
+        }, 120000, "120 秒没回到刚才那档（看 live: 那几行）"],
         /* The other half of issue #7, 10-24: a session already on AVPlay (its
          * first room decoded at no tier) and this room's AVPlay with nothing to
          * play — on that Tizen 4.0 set, every room. MSE gets one try, and a

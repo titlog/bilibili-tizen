@@ -30,6 +30,8 @@ node "$ROOT/tools/accounts-verify.mjs" || exit 1
 node "$ROOT/tools/history-refresh-verify.mjs" || exit 1
 node "$ROOT/tools/live-options-verify.mjs" || exit 1
 node "$ROOT/tools/live-errors-verify.mjs" || { echo "  what a live room or a refused write does with a failure regressed"; exit 1; }
+# The same code on a pretend Tizen 3.0: AVPlay plays 超清 and refuses the rest.
+node "$ROOT/tools/live-tv-verify.mjs" || { echo "  live tiers on AVPlay regressed: a picked 画质 may close the room again"; exit 1; }
 # A request with no answer is not a refusal: offline waits for the network, a
 # hung mint is not asked again into a dead one, a short video file says so.
 node "$ROOT/tools/netfail-verify.mjs" >/dev/null || { echo "  network-failure handling regressed (node tools/netfail-verify.mjs)"; exit 1; }

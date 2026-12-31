@@ -1035,6 +1035,7 @@ var Player = (function () {
     function reset(late) {
         cancelHoldRate("reset");
         rateStale = false;
+        liveErrDone();
         mseGeneration++;
         avGeneration++;
         loadPending = false;
@@ -1305,7 +1306,7 @@ var Player = (function () {
              * a critical one goes to app.js, which fetches a fresh address. */
             if (mode === "live") {
                 if (err && err.severity === 2) { emit("error", "直播：shaka " + describeShakaError(err)); }
-                else { log("直播：shaka 可恢复的错误 " + describeShakaError(err)); }
+                else { liveHiccup(err); }
                 return;
             }
             /* A network error on a manifest past its deadline is expiry, not
@@ -3195,6 +3196,41 @@ var Player = (function () {
             if (mode !== "live") { return; }
             emit("error", "直播：媒体元素出错 code=" + (v.error ? v.error.code : 0));
         });
+    }
+
+    /* Shaka asks again for a live playlist 0.1 s after a failure, for as long as
+     * it takes. Two Tizen 5.5 sets (11-21, 12-31) had theirs refused with a 403
+     * a second after the picture: 112 and 122 of them in 12–14 s, never one
+     * answered, until the viewer left — and as many lines in the log that was
+     * sent. So the same error is written three times and then counted, and a
+     * playlist refused for LIVE_REFUSED on end goes to app.js as a
+     * failure: a fresh address, from the other host. Only an answer (1001)
+     * counts: no answer at all is the network, which the watchdog waits for. */
+    var LIVE_REFUSED = 3000;
+    var liveErr = null;     /* the recoverable error that keeps coming */
+    function liveErrDone() {
+        if (liveErr && liveErr.n > 3) {
+            log("直播：上面那个错误一共来了 " + liveErr.n + " 次，前后 " + ((liveErr.last - liveErr.first) / 1000).toFixed(1) + " 秒");
+        }
+        liveErr = null;
+    }
+    function liveHiccup(err) {
+        var data = (err && err.data) || [], t = new Date().getTime();
+        var refused = !!err && err.code === 1001 && /\.m3u8(\?|$)/.test(String(data[0]));
+        var key = (err ? err.code : "?") + (err && err.code === 1001 ? " " + data[1] : "") + (refused ? " m3u8" : "");
+        /* Two seconds without it: something was answered in between. */
+        if (!liveErr || liveErr.key !== key || t - liveErr.last > 2000) {
+            liveErrDone();
+            liveErr = { key: key, n: 0, first: t, last: t };
+        }
+        liveErr.n++;
+        liveErr.last = t;
+        if (liveErr.n <= 3) { log("直播：shaka 可恢复的错误 " + describeShakaError(err)); }
+        if (refused && !userPaused && t - liveErr.first >= LIVE_REFUSED) {
+            var n = liveErr.n, ms = t - liveErr.first;
+            liveErr = null;
+            emit("error", "直播：播放列表连着 " + (ms / 1000).toFixed(1) + " 秒答 HTTP " + data[1] + "（" + n + " 次），换一个地址");
+        }
     }
 
     function playLive(url) {

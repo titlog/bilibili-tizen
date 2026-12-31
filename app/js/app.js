@@ -2737,6 +2737,8 @@
         /* Each step starts from what the room has not yet learned. */
         if (on && liveRoom) { liveRoom.nativeFor = ""; Player.stop(); startLiveRoom(""); }
     };
+    /* The next FLV or TS that AVPlay is given is refused; no restart by itself. */
+    window.__stLiveRefuseNext = function (on) { liveRefuseOnce = on !== false; };
     window.__stLiveUnsupportedOnce = function () {
         liveFail4032Once = true;
         if (liveRoom) { liveRoom.nativeFor = ""; Player.stop(); startLiveRoom(""); }
@@ -2760,7 +2762,8 @@
         return liveRoom && { room: liveRoom.nativeFor, fmt: liveRoom.nativeFmt, used: liveRoom.qnUsed,
                              below: liveRoom.tsBelow, gaveUp: liveRoom.tsGaveUp, token: liveRoom.token, moved: liveRoom.moved,
                              mseSteps: liveRoom.mseSteps, mseTry: liveRoom.mseTry, native: liveNative, mseOk: liveRoom.mseOk,
-                             tsSilent: liveRoom.tsSilent, flvGaveUp: liveRoom.flvGaveUp, flvDead: liveFlvDead,
+                             tsSilent: liveRoom.tsSilent, flvGaveUp: liveRoom.flvGaveUp || liveRoom.flvSilent, flvDead: liveFlvDead,
+                             avOk: liveRoom.avOk, steps: liveRoom.steps,
                              dm: liveRoom.dmConn ? liveRoom.dmConn.stats() : null };
     };
     /* `away`: how long the pretend sleep was (update-e2e passes over half an
@@ -3620,8 +3623,15 @@
         Settings.set("liveQn", list.length && q === list[list.length - 1] ? 0 : q);
         room.qnAsk = q;
         room.tries = 0;
-        /* A new ask: its own steps down, and mseOk (onLiveEvent) to fall back to. */
+        /* A new ask: its own steps down, and mseOk / avOk (onLiveEvent) to fall
+         * back to. AVPlay's half was missing until 12-31: two Tizen 3.0 sets had
+         * 超清 playing on AVPlay, the viewer picked 4K / 原画, and tsBelow — left
+         * from the steps on the way in — read the answer as 「要了低于 qn400 的
+         * TS，给的还是 qn20000」, gave TS up and closed the room on fMP4. */
         room.mseSteps = 0;
+        room.steps = 0;
+        room.tsBelow = room.flvBelow = 0;
+        room.tsGaveUp = room.flvGaveUp = false;
         report("settings", "直播画质=" + liveQnName(q) + "（qn" + q + "，现在是 qn" + room.qnUsed + "），重开这个直播间");
         Player.stop();
         startLiveRoom("");
@@ -5315,9 +5325,12 @@
      * that evening, the FLV on d1--ov-gotcha07 answered and the TS was silent
      * or answered; the FLV on d1--ov-gotcha05 was 403 and the TS answered.
      * On the Tizen 9 set AVPlay played an FLV 原画 (1080p, H.264) with its
-     * clock moving half a second after prepare. Whether Tizen 3.0's AVPlay
-     * plays FLV is not known yet: one room failing it turns FLV off for the
-     * run (liveFlvDead).
+     * clock moving half a second after prepare. Tizen 3.0's AVPlay plays FLV
+     * too (12-31, two sets): 超清 720p with the clock moving a second after
+     * prepare, the same room's 原画 NOT_SUPPORTED_FORMAT — in TS as well. That
+     * one refusal used to turn FLV off for the run. Now a refused format steps
+     * the FLV down like TS (flvBelow), and FLV is off for the run (liveFlvDead)
+     * only when it never played and what failed was not just a big tier.
      *
      * MSE is tried on a room once (room.mseTry) only while it can still turn
      * out to work: after two rooms in which no tier decoded and none played,
@@ -5329,8 +5342,10 @@
     var liveMseFails = 0;           /* rooms in which no tier decoded on MSE, while liveMseOk is false */
     var liveFmp4Dead = false;       /* AVPlay could not start HLS-fMP4 this session */
     var liveFlvDead = false;        /* AVPlay could not start HTTP-FLV this session */
+    var liveFlvOk = false;          /* ...and here it has played one */
     var liveNativeForce = "";       /* selftest only: "ts" | "fmp4" | "none" (AVPlay is given nothing) | "tsdead" (no TS playlist answers) */
     var liveFailTsOnce = false;     /* selftest only: the next TS start reports NOT_SUPPORTED_FORMAT */
+    var liveRefuseOnce = false;     /* selftest only: the same for the next FLV or TS, whichever the room gets */
     var liveNoFmp4 = false;         /* selftest only: every room answers as if it had TS and no fMP4 */
     var liveFail4032Once = false;   /* selftest only: the next Shaka start reports 4032 */
     var liveFailDecodeOnce = false; /* selftest only: the next Shaka start reports 3016 */
@@ -5366,7 +5381,8 @@
                      qnName: "", pausedAt: 0, timed: false, failing: false, okTimer: null,
                      nativeFmt: "", nativeFor: "", qnAsk: 0, qnUsed: 0, qnAccept: [], tsBelow: 0, tsGaveUp: false, steps: 0,
                      timedAt: 0, moved: false, clockPos: -1, clockMovedAt: 0, bufAt: 0, mseRefused: false, mseSteps: 0, mseTry: false,
-                     tsSilent: false, flvGaveUp: false, mseOk: 0, played: false };
+                     tsSilent: false, flvGaveUp: false, flvSilent: false, flvBelow: 0, flvFrom: 0,
+                     mseOk: 0, avOk: 0, played: false };
         startLiveRoom("");
     }
 
@@ -5398,7 +5414,11 @@
             room.mseTry = false;
             room.tsSilent = false;
             room.flvGaveUp = false;
+            room.flvSilent = false;
+            room.flvBelow = 0;
+            room.flvFrom = 0;
             room.mseOk = 0;
+            room.avOk = 0;
             room.played = false;
         }
         el("shell").className = "veiled";
@@ -5480,8 +5500,8 @@
                 room.qnName = ts ? p.tsQnName : flv ? p.flvQnName : p.qnName;
                 open(room.qnName, ts ? p.tsCodec : flv ? p.flvCodec : p.codec, " " + fmt + " 走 AVPlay", u, note);
                 Player.playLiveNative(u);
-                if (ts && liveFailTsOnce) {
-                    liveFailTsOnce = false;
+                if ((ts && liveFailTsOnce) || ((ts || flv) && liveRefuseOnce)) {
+                    liveFailTsOnce = liveRefuseOnce = false;
                     setTimeout(function () {
                         if (liveRoom === room && token === room.token && !room.timed) {
                             onLiveEvent("error", "PLAYER_ERROR_NOT_SUPPORTED_FORMAT（自测造的）");
@@ -5521,7 +5541,7 @@
                 function next(k) {
                     if (liveRoom !== room || token !== room.token) { return; }
                     if (k >= hosts.length) {
-                        room.flvGaveUp = true;
+                        room.flvSilent = true;
                         viaTs(note + "（HTTP-FLV " + said.join("；") + "）");
                         return;
                     }
@@ -5585,8 +5605,14 @@
             if (liveNativeForce === "none") { withoutTs("（自测：当作 AVPlay 什么都放不了）"); return; }
             /* The selftest's TS steps are about TS: as if this room's FLV had failed. */
             if (liveNativeForce === "ts" || liveFailTsOnce) { room.flvGaveUp = true; }
-            if (liveFlvDead || room.flvGaveUp || !p.flvUrls.length) {
-                viaTs(liveFlvDead ? "（HTTP-FLV 这次运行里 AVPlay 起不来）" : !p.flvUrls.length ? "（没给 HTTP-FLV）" : "");
+            /* The same guard as tsBelow: asked lower, given the one that failed. */
+            if (room.flvBelow && p.flvQn >= room.flvBelow && !room.flvGaveUp) {
+                report("live", "要了低于 qn" + room.flvBelow + " 的 FLV，给的还是 qn" + p.flvQn + "，这个直播间不再试 FLV");
+                room.flvGaveUp = true;
+            }
+            if (liveFlvDead || room.flvGaveUp || room.flvSilent || !p.flvUrls.length) {
+                viaTs(liveFlvDead ? "（HTTP-FLV 这次运行里 AVPlay 起不来）" : !p.flvUrls.length ? "（没给 HTTP-FLV）" :
+                      room.flvGaveUp ? "（这个直播间的 HTTP-FLV 放不了）" : "（HTTP-FLV 刚才都没给）");
                 return;
             }
             viaFlv("");
@@ -5600,6 +5626,8 @@
             /* bilibili gave no address at all, on a room marked as paid (api.js
              * says how that is read): an answer, not a fault. */
             if (whyNot === "付费直播间") { toast("这个直播间 B 站没给播放地址，可能是付费直播"); return; }
+            /* Nor is a password the streamer set (12-31, uploaded as a fault). */
+            if (whyNot === "加了密码的直播间") { toast("这个直播间加了密码，电视上进不去"); return; }
             trouble("这个直播间现在放不了：" + whyNot);
         }, room.qnAsk);
     }
@@ -5687,6 +5715,8 @@
             if (room.clockPos >= 0 && !room.moved) {
                 room.moved = true;
                 room.played = true;
+                if (room.qnUsed > room.avOk) { room.avOk = room.qnUsed; }   /* AVPlay's mseOk */
+                if (room.nativeFmt === "HTTP-FLV") { liveFlvOk = true; }
                 report("live", "AVPlay 时间开始走了（" + room.nativeFmt + " " + room.qnName + "，到画面后 " +
                        (room.timedAt ? tNow - room.timedAt : 0) + "ms）");
             }
@@ -5783,32 +5813,46 @@
                 /* Prepared and never moving is this tier being too much, on
                  * either playlist: step down. Not starting at all, or refusing
                  * the format, is this player and fMP4 (the Tizen 3.0 set). */
-                var stuck = /时间没走/.test(String(data));
+                var stuck = /时间没走/.test(String(data)), refused = /NOT_SUPPORTED/.test(String(data));
+                var flv = room.nativeFmt === "HTTP-FLV", ts = room.nativeFmt === "HLS-TS";
                 if (room.nativeFmt === "HLS-fMP4" && !stuck) { liveFmp4Dead = true; }
-                /* FLV not starting at all is this player and FLV: the next
-                 * route for this room right away, no reconnect spent. */
-                if (room.nativeFmt === "HTTP-FLV" && !stuck) {
-                    liveFlvDead = true;
-                    room.flvGaveUp = true;
-                    report("live", "HTTP-FLV AVPlay 起不来，这次运行不再给它");
-                    Player.stop();
-                    startLiveRoom("");
-                    return;
-                }
-                if (room.nativeFmt === "HLS-TS" || stuck) {
-                    var lower = lowerQn(room.qnAccept, room.qnUsed);
+                /* A tier AVPlay has already shown in this room comes first (as
+                 * mseOk does above). Not when that is what was just asked for:
+                 * a server answering it with a bigger one must not loop. */
+                var back = room.avOk && room.avOk < room.qnUsed && room.qnAsk !== room.avOk ? room.avOk : 0;
+                if (back || ts || stuck || (flv && refused)) {
                     /* At most three steps a room: a server that answers a lower ask
                      * with the same tier must not turn this into a loop. */
-                    if (lower && room.steps < 3) {
-                        room.steps++;
-                        report("live", room.nativeFmt + " " + room.qnName + "（qn" + room.qnUsed + "）AVPlay 放不了，这个直播间降到 qn" + lower + " 再试");
+                    var lower = back || (room.steps < 3 ? lowerQn(room.qnAccept, room.qnUsed) : 0);
+                    if (lower) {
+                        report("live", room.nativeFmt + " " + room.qnName + "（qn" + room.qnUsed + "）AVPlay 放不了，这个直播间" +
+                               (back ? "回到刚才放得了的 qn" : "降到 qn") + lower + " 再试");
+                        if (back) { room.tsSilent = room.flvSilent = false; }   /* its hosts did answer */
+                        else { room.steps++; }
+                        if (ts) { room.tsBelow = room.qnUsed; }
+                        if (flv) {
+                            if (!room.flvBelow) { room.flvFrom = room.qnAsk; }
+                            room.flvBelow = room.qnUsed;
+                        }
                         room.qnAsk = lower;
-                        if (room.nativeFmt === "HLS-TS") { room.tsBelow = room.qnUsed; }
                         Player.stop();
                         startLiveRoom("");
                         return;
                     }
-                    if (room.nativeFmt === "HLS-TS") { room.tsGaveUp = true; }
+                    if (ts) { room.tsGaveUp = true; }
+                }
+                /* FLV not starting: the next route for this room right away, no
+                 * reconnect spent, and TS asked for what FLV was asked first. For
+                 * the run only when FLV has never played, and not over a refused
+                 * tier above 超清 — on Tizen 3.0 that says nothing about 超清. */
+                if (flv && !stuck) {
+                    room.flvGaveUp = true;
+                    if (!liveFlvOk && !(refused && room.qnUsed > 250)) { liveFlvDead = true; }
+                    if (room.flvBelow) { room.qnAsk = room.flvFrom; room.steps = 0; }
+                    report("live", liveFlvDead ? "HTTP-FLV AVPlay 起不来，这次运行不再给它" : "HTTP-FLV AVPlay 放不了这个直播间，这个直播间不再给它");
+                    Player.stop();
+                    startLiveRoom("");
+                    return;
                 }
             }
             if (++room.tries > 3) {
