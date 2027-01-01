@@ -2195,6 +2195,37 @@ var SelfTest = (function () {
             }
             return st.room === p.first && livePlaying() ? null : WAIT;
         }, 60000, "上下键没有切走再切回原直播间"],
+        /* 01-01: rooms nobody can enter are passed, and with none open that way
+         * the one that was on comes back. The password is the selftest's; the
+         * rooms and streams are real. Ends on the first room, as it began. */
+        ["直播：下键碰到加了密码的直播间，跳过它放下一个", 300, function () {
+            var st = window.__stLiveRoom(), p = probe.shut;
+            if (!st) { return "退回了网格（看 live: 那几行）"; }
+            if (!p) {
+                if (st.count < 3) { post("只有 " + st.count + " 个直播间，跳过"); probe.shut = { none: true }; return null; }
+                p = probe.shut = { at: 1 };
+                window.__stLiveShutNext(1);
+                key(KEY.DOWN);
+                return WAIT;
+            }
+            if (!st.timed || !livePlaying() || st.index === 0) { return WAIT; }
+            p.at = st.index;
+            return st.index >= 2 ? null : "停在第 " + (st.index + 1) + " 个，没有跳过";
+        }, 40000, "40 秒没放起来"],
+        ["直播：上键那边都进不去，回到刚才放着的直播间", 300, function () {
+            var st = window.__stLiveRoom(), p = probe.shut;
+            if (p.none) { return null; }
+            if (!st) { return "退回了网格（看 live: 那几行）"; }
+            if (!p.token) { p.token = st.token; window.__stLiveShutNext(p.at); key(KEY.UP); return WAIT; }
+            if (!p.back) {
+                if (st.token < p.token + p.at + 1 || !st.timed || !livePlaying()) { return WAIT; }
+                if (st.index !== p.at) { return "停在第 " + (st.index + 1) + " 个，应该回到第 " + (p.at + 1) + " 个"; }
+                p.back = true;
+            }
+            if (st.index === 0) { return st.timed && livePlaying() ? null : WAIT; }
+            if (st.timed && livePlaying()) { key(KEY.UP); }
+            return WAIT;
+        }, 90000, "90 秒没回到第一个直播间"],
         ["直播：下键打开面板，确认下一个直播间后出画面", 300, function () {
             if (!probe.liveNext) {
                 probe.liveNext = true;
@@ -2216,7 +2247,10 @@ var SelfTest = (function () {
          * socket opens after the first picture. Connected means the server
          * answered the auth — a quiet room may well send no comments at all. */
         ["直播弹幕：出画面后连上弹幕服务器", 300, function () {
-            if (Settings.get("danmaku", "normal") === "off") { return "弹幕设置是关，直播弹幕不会连"; }
+            if (Settings.get("danmaku", "normal") === "off") {
+                if (SELFTEST === "live") { post("弹幕设置是关，跳过"); return null; }   /* the full run has turned it on by here */
+                return "弹幕设置是关，直播弹幕不会连";
+            }
             var st = window.__stLiveRoom() || {};
             return st.dm && st.dm.connected ? null : WAIT;
         }, 20000, "20 秒没连上（看 danmaku: 那几行）"],
@@ -3434,6 +3468,7 @@ var SelfTest = (function () {
 
     function run() {
         var i = 0, failures = 0;
+        if (SELFTEST === "live") { steps = steps.filter(function (s) { return /^直播/.test(s[0]); }); }
         if (SELFTEST === "uhd") { steps = uhdSteps; window.__stNoHistory = true; }
         if (SELFTEST === "subtitles") { steps = controlSteps; window.__stNoHistory = true; }
         if (SELFTEST === "dmperf") { steps = dmperfSteps; }

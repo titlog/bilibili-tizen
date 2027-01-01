@@ -2739,6 +2739,7 @@
     };
     /* The next FLV or TS that AVPlay is given is refused; no restart by itself. */
     window.__stLiveRefuseNext = function (on) { liveRefuseOnce = on !== false; };
+    window.__stLiveShutNext = function (n) { liveShutNext = n; };
     window.__stLiveUnsupportedOnce = function () {
         liveFail4032Once = true;
         if (liveRoom) { liveRoom.nativeFor = ""; Player.stop(); startLiveRoom(""); }
@@ -2759,7 +2760,7 @@
     };
     window.__stLiveControls = function (on) { livePanelOverride = on === null ? null : !!on; };
     window.__stLiveRoom = function () {
-        return liveRoom && { room: liveRoom.nativeFor, fmt: liveRoom.nativeFmt, used: liveRoom.qnUsed,
+        return liveRoom && { room: liveRoom.nativeFor, index: liveRoom.index, timed: liveRoom.timed, count: liveRoom.list.length, fmt: liveRoom.nativeFmt, used: liveRoom.qnUsed,
                              below: liveRoom.tsBelow, gaveUp: liveRoom.tsGaveUp, token: liveRoom.token, moved: liveRoom.moved,
                              mseSteps: liveRoom.mseSteps, mseTry: liveRoom.mseTry, native: liveNative, mseOk: liveRoom.mseOk,
                              tsSilent: liveRoom.tsSilent, flvGaveUp: liveRoom.flvGaveUp || liveRoom.flvSilent, flvDead: liveFlvDead,
@@ -5347,6 +5348,7 @@
     var liveFailTsOnce = false;     /* selftest only: the next TS start reports NOT_SUPPORTED_FORMAT */
     var liveRefuseOnce = false;     /* selftest only: the same for the next FLV or TS, whichever the room gets */
     var liveNoFmp4 = false;         /* selftest only: every room answers as if it had TS and no fMP4 */
+    var liveShutNext = 0;           /* selftest only: this many rooms, from the next one on, answer that they have a password */
     var liveFail4032Once = false;   /* selftest only: the next Shaka start reports 4032 */
     var liveFailDecodeOnce = false; /* selftest only: the next Shaka start reports 3016 */
     var LIVE_DECODE_FAIL = /code=3016 .*data\[0\]=[34](?!\d)|媒体元素出错 code=[34](?!\d)/;
@@ -5382,7 +5384,7 @@
                      nativeFmt: "", nativeFor: "", qnAsk: 0, qnUsed: 0, qnAccept: [], tsBelow: 0, tsGaveUp: false, steps: 0,
                      timedAt: 0, moved: false, clockPos: -1, clockMovedAt: 0, bufAt: 0, mseRefused: false, mseSteps: 0, mseTry: false,
                      tsSilent: false, flvGaveUp: false, flvSilent: false, flvBelow: 0, flvFrom: 0,
-                     mseOk: 0, avOk: 0, played: false };
+                     mseOk: 0, avOk: 0, played: false, backTo: -1, hop: null };
         startLiveRoom("");
     }
 
@@ -5430,6 +5432,7 @@
         Player.startTiming();
         API.livePlay(v.roomid, function (p) {
             if (liveRoom !== room || token !== room.token) { return; }
+            if (liveShutNext > 0) { liveShutNext--; refused("加了密码的直播间", "自测"); return; }
             if (liveNoFmp4) { p.urls = []; p.shape = "（自测：当作没有 HLS-fMP4）" + p.shape; }
             room.qnName = p.urls.length ? p.qnName : p.tsQnName;
             var url = p.urls.length ? p.urls[room.tries % p.urls.length] : "";
@@ -5616,9 +5619,11 @@
                 return;
             }
             viaFlv("");
-        }, function (whyNot, shape) {
+        }, refused, room.qnAsk);
+        function refused(whyNot, shape) {
             if (liveRoom !== room || token !== room.token) { return; }
             report("live", "房间 " + v.roomid + " 取不到流：" + whyNot + (shape ? "（" + shape + "）" : ""));
+            if (passShutRoom(room, String(whyNot))) { return; }
             stopLive();
             /* A room that has ended is not a failure (10-24: a set woke after
              * thirteen hours in a room, reconnected, and sent the log in). */
@@ -5629,7 +5634,45 @@
             /* Nor is a password the streamer set (12-31, uploaded as a fault). */
             if (whyNot === "加了密码的直播间") { toast("这个直播间加了密码，电视上进不去"); return; }
             trouble("这个直播间现在放不了：" + whyNot);
-        }, room.qnAsk);
+        }
+    }
+
+    /* A switch that meets a room nobody can enter goes past it, as a television
+     * passes an empty channel (01-01, mqv3f4pw: an hour in one room, 下 met a
+     * room with a password and the viewer was back on the grid; in again, 下
+     * once more, a paid one, out again). Past it the way the viewer was going;
+     * nothing that way, or a room picked by name in the panel: back to the room
+     * that was on the screen. Opened from the grid, a shut room still closes:
+     * there is nothing to go back to. True when it took care of it. */
+    var LIVE_PASS_MAX = 10;
+    var SHUT_ROOMS = [
+        [/^没在直播/, "没在直播", "这个直播间现在没在直播"],
+        [/^付费直播间$/, "可能要付费", "这个直播间 B 站没给播放地址，可能是付费直播"],
+        [/^加了密码的直播间$/, "加了密码", "这个直播间加了密码，电视上进不去"],
+        [/^没给电视放得了的流/, "电视放不了", "这个直播间电视放不了"]
+    ];
+    function passShutRoom(room, whyNot) {
+        var hop = room.hop, shut = null;
+        for (var i = 0; i < SHUT_ROOMS.length; i++) { if (SHUT_ROOMS[i][0].test(whyNot)) { shut = SHUT_ROOMS[i]; } }
+        if (!hop || !shut) { return false; }
+        var next = room.index + hop.dir;
+        hop.n++;
+        if (hop.dir && hop.n < LIVE_PASS_MAX && next >= 0 && next < room.list.length) {
+            toast(hop.n === 1 ? "跳过了一个" + shut[1] + "的直播间" : "跳过了 " + hop.n + " 个进不去的直播间");
+            room.index = next;
+        } else {
+            if (room.backTo < 0 || room.backTo === room.index) { return false; }
+            toast((!hop.dir ? shut[2] : hop.n >= LIVE_PASS_MAX ? "连着 " + hop.n + " 个直播间都进不去" :
+                   (hop.dir > 0 ? "后面" : "前面") + "的直播间都进不去") + "，回到刚才的直播间");
+            room.index = room.backTo;
+            room.hop = null;
+        }
+        /* The one of these that is a fault, not an answer: still sent in. */
+        if (/^没给电视放得了的流/.test(whyNot)) { Diag.incident("这个直播间现在放不了：" + whyNot); }
+        report("live", "换台碰到进不去的直播间，" + (room.hop ? "跳过，试下一个" : "回到刚才放着的"));
+        room.tries = 0;
+        startLiveRoom("");
+        return true;
     }
 
     /* The next tier below `used` in a room's accept list; 0 when there is none. */
@@ -5684,6 +5727,8 @@
             el("loading-status").textContent = "";
             if (!room.timed) {
                 room.timed = true;
+                room.backTo = room.index;   /* passShutRoom */
+                room.hop = null;
                 room.timedAt = room.clockMovedAt = new Date().getTime();
                 report("live", "到画面 " + Player.timings());
                 /* After the first picture, like a video's comments: the
@@ -5929,7 +5974,7 @@
                 node.onselect = function () {
                     var next = Number(node.getAttribute("data-index")), step = next - room.index;
                     closeLiveOptions();
-                    if (step) { switchLive(step); }
+                    if (step) { switchLive(step, true); }
                 };
             })(choices[j]);
         }
@@ -5973,7 +6018,7 @@
         showLiveUi();
     }
 
-    function switchLive(step) {
+    function switchLive(step, picked) {
         var room = liveRoom, next = room.index + step;
         if (next < 0 || next >= room.list.length) {
             toast(step < 0 ? "已经是第一个直播间了" : "已经是这一页的最后一个直播间了");
@@ -5981,6 +6026,7 @@
             return;
         }
         room.index = next;
+        room.hop = { dir: picked ? 0 : step, n: 0 };
         room.tries = 0;
         room.pausedAt = 0;
         if (room.okTimer) { clearTimeout(room.okTimer); room.okTimer = null; }

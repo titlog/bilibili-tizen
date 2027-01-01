@@ -56,6 +56,7 @@ zsh tools/deploy.sh --selftest  # 同上，构建自己走一遍全流程并上�
 zsh tools/deploy.sh --tokenswap # 只测「播放中 web 令牌被拒 → 换强令牌」和「排头失手、下一台 403」（约 1 分钟，给 CDN 两个坏请求）
 zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，使用真实媒体
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
+zsh tools/deploy.sh --live      # 只跑 --selftest 里直播那些步（约 3 分钟）
 zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
@@ -277,7 +278,9 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   不说「直播断了」。**AVPlay 上也一样：先回到放过的那档**（`room.avOk`，时钟走过才算），观众选档时 AVPlay 那几样（`steps`、`tsBelow` / `flvBelow`、`…GaveUp`）
   和 `mseSteps` 一起清（12-31：两台 Tizen 3.0 超清放得好好的，选 4K / 原画，直播间关了）。`live-errors-verify`、`live-tv-verify`（一台假的 Tizen 3.0，从进房走到选档）卡着。
   **直播的播放列表连着 3 秒被答 4xx / 5xx 就当断了、换一个地址**（Shaka 自己 0.1 秒问一次、不会停；观察到的三次没有一次自己好）；没有回答的（1002）、分段的、暂停时的不算。
-  同一个可恢复的错误只写三行、之后数数。加了密码的直播间只提示、不算出事。→ `docs/功能-弹幕直播画质投屏.md`
+  同一个可恢复的错误只写三行、之后数数。加了密码的直播间只提示、不算出事。
+  **换台碰到进不去的直播间（加了密码、付费、没在播、没给电视放得了的流）就跳过**，朝同一个方向接着找，最多十个；那边都进不去，或者是在面板里点名选的，
+  回到刚才放着的那个（`passShutRoom`，1.6.13）。从网格打开的进不去照旧退回网格；断网不算进不去。→ `docs/功能-弹幕直播画质投屏.md`
 
 ### 账号 → `docs/账号与登录.md`
 
@@ -435,7 +438,7 @@ tools/
   d1-sqlite.mjs       上面两个用的 D1 替身
   history-refresh-verify.mjs  选推荐重取观看记录：20 秒下限、在途合用、续播行什么时候重画、焦点落在哪；卡发布
   live-options-verify.mjs     直播方向键：默认直接换台、打开设置后开直播间列表、确认才换、返回只关面板；卡发布
-  live-tv-verify.mjs          假的 Tizen 3.0（AVPlay 只放得了超清）走真的开直播间 / 降档 / 选档：选了放不了的档回到放过的档、FLV 降档、不打转；密码房不算出事；卡发布
+  live-tv-verify.mjs          假的 Tizen 3.0（AVPlay 只放得了超清）走真的开直播间 / 降档 / 选档：选了放不了的档回到放过的档、FLV 降档、不打转；密码房不算出事；换台跳过进不去的、都进不去就回到刚才的；卡发布
   live-errors-verify.mjs      直播出错：选的档解不了回到放过的档、prepare failed 算起不来、没出过画面不说「断了」、av1/hevc 的 4032 换编码还走 MSE；写操作 -352 不算出事；卡发布
   netfail-verify.mjs  没有回答的请求：断网等网络、在线走吊着的阶梯、403 照旧；铸强令牌吊着且断网不再铸；视频文件比时长短；app.js 那几个最终出口；
                       拆掉的播放器报的 7003 不算；单文件被拒又没 DASH 先要强令牌单文件；冷启动吊着的 HTTP 0 先问通不通；

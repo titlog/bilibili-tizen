@@ -21,6 +21,7 @@ const hooked = source.replace(anchor, `
     window.__tv = {
         open: function (list) { feedCache = {}; feedCache[state.screen] = { items: list }; openLive(list[0]); },
         go: function (i) { Player.stop(); liveRoom.index = i; liveRoom.tries = 0; startLiveRoom(""); },
+        zap: function (step, picked) { switchLive(step, picked); },
         pick: function (q) { dmPanel.qnPending = q; applyLiveQn(); },
         event: onLiveEvent,
         room: function () { return liveRoom; },
@@ -68,7 +69,7 @@ function television(tv) {
     HoldSpeed: { create: () => ({ key: () => false, begin() {}, cancel() {}, interrupt() {} }) },
     Nav: { onKey() {}, onBack() {}, KEY: {} },
     Settings: { get: (k, d) => d, set() {} },
-    Diag: { record() {}, priv: (v) => v, plain: (v) => v, incident() {} },
+    Diag: { record() {}, priv: (v) => v, plain: (v) => v, incident: (t) => troubles.push(t) },
     REPORT_TO: "",
     Player: {
       on() {}, mode: () => mode, timings: () => "", startTiming() {}, userPaused: () => false, liveProgress: () => null,
@@ -80,7 +81,8 @@ function television(tv) {
       liveCodecRefused() {},
       livePlay(roomid, ok, fail, ask) {
         add(() => {
-          if (tv.closed) { fail(tv.closed); return; }
+          const shut = typeof tv.closed === "function" ? tv.closed(roomid) : tv.closed;
+          if (shut) { fail(shut); return; }
           const qn = tv.serve ? tv.serve(ask, roomid) : ask || 10000;
           const accept = tv.accept || [20000, 10000, 400, 250];
           const urls = (fmt) => ["a", "b"].map((h) => `https://${h}.example/${fmt}/${roomid}?qn=${qn}`);
@@ -241,3 +243,72 @@ console.log("✓ live tiers on AVPlay: a pick that plays is kept, FLV is given u
   assert.deepEqual([tv.troubles, tv.toasts], [["这个直播间现在放不了：HTTP 0"], []], "anything else still is");
 }
 console.log("✓ live: a room with a password is said, not uploaded");
+
+/* 01-01, mqv3f4pw: 下 in a room that plays met a room with a password, then a
+ * paid one, and each time the viewer was back on the grid. */
+{
+  const PASSWORD = "加了密码的直播间", PAID = "付费直播间", ENDED = "没在直播（live_status=0）", NONE = "没给电视放得了的流";
+  const six = [1, 2, 3, 4, 5, 6].map((roomid) => ({ roomid }));
+  const set = (shut, extra) => television(Object.assign({ mse: () => "plays", av: () => "plays", closed: (id) => shut[id] || "" }, extra));
+  const at = (tv, id, why) => {
+    const r = tv.T.room();
+    assert.ok(r, why + ": back on the grid (" + tv.toasts.concat(tv.troubles).join(" / ") + ")");
+    assert.deepEqual([r.item.roomid, r.timed], [id, true], why);
+  };
+  {
+    const shut = { 2: PASSWORD, 3: PAID, 5: ENDED }, tv = set(shut);
+    tv.T.open(six); tv.wait(3000); at(tv, 1, "in");
+    tv.T.zap(1); tv.wait(3000); at(tv, 4, "下 goes past a password and a paid room");
+    assert.deepEqual(tv.toasts, ["跳过了一个加了密码的直播间", "跳过了 2 个进不去的直播间"]);
+    tv.T.zap(1); tv.wait(3000); at(tv, 6, "and past one that has ended");
+    tv.T.zap(-1); tv.wait(3000); at(tv, 4, "上 the same, the other way");
+    assert.deepEqual(tv.troubles, [], "answers, not faults");
+    /* All the way up there is nothing open: back to 4, which was playing. */
+    shut[1] = PASSWORD; tv.toasts.length = 0;
+    tv.T.zap(-1); tv.wait(3000); at(tv, 4, "nothing open that way: back to the room that was on");
+    assert.equal(tv.toasts[tv.toasts.length - 1], "前面的直播间都进不去，回到刚才的直播间");
+    /* 下 again before the room has come up: still back to the one that played. */
+    shut[5] = shut[6] = PAID;
+    tv.T.zap(1); tv.wait(50); tv.T.zap(1); tv.wait(3000); at(tv, 4, "two quick presses, both shut");
+    /* Picked by name in the panel: said, and back; not on to some other room. */
+    tv.toasts.length = 0;
+    tv.T.zap(-2, true); tv.wait(3000); at(tv, 4, "picked in the panel");
+    assert.deepEqual(tv.toasts, ["这个直播间加了密码，电视上进不去，回到刚才的直播间"]);
+    /* The room that was playing has ended meanwhile: then it does close, once. */
+    shut[4] = ENDED;
+    tv.T.zap(1); tv.wait(3000);
+    assert.equal(tv.T.room(), null, "nowhere left to go");
+    assert.equal(tv.toasts[tv.toasts.length - 1], "这个直播间现在没在直播");
+  }
+  {
+    /* A room that plays and then ends under the viewer closes as before: nobody pressed 下. */
+    const shut = {}, tv = set(shut);
+    tv.T.open(six); tv.wait(3000); tv.T.zap(1); tv.wait(3000); at(tv, 2, "in the second");
+    shut[2] = ENDED; tv.T.event("error", "直播：shaka code=1001"); tv.wait(5000);
+    assert.equal(tv.T.room(), null);
+  }
+  {
+    /* No stream for this television is passed too, and still sent in. */
+    const tv = set({ 2: NONE });
+    tv.T.open(six); tv.wait(3000); tv.T.zap(1); tv.wait(3000); at(tv, 3, "past it");
+    assert.deepEqual(tv.troubles, ["这个直播间现在放不了：" + NONE]);
+    assert.deepEqual(tv.toasts, ["跳过了一个电视放不了的直播间"]);
+  }
+  {
+    /* A server that calls everything paid is not asked about a whole page. */
+    let asked = 0;
+    const many = Array.from({ length: 40 }, (_, i) => ({ roomid: i + 1 }));
+    const tv = television({ mse: () => "plays", av: () => "plays", closed: (id) => { asked++; return id === 1 ? "" : PAID; } });
+    tv.T.open(many); tv.wait(3000); asked = 0;
+    tv.T.zap(1); tv.wait(10000); at(tv, 1, "back after ten");
+    assert.equal(asked, 11, "ten rooms and the way back");
+    assert.equal(tv.toasts[tv.toasts.length - 1], "连着 10 个直播间都进不去，回到刚才的直播间");
+  }
+  {
+    /* The network going is not a shut room: said, as before. */
+    const tv = set({ 2: "HTTP 0" });
+    tv.T.open(six); tv.wait(3000); tv.T.zap(1); tv.wait(3000);
+    assert.deepEqual([tv.T.room(), tv.troubles], [null, ["这个直播间现在放不了：HTTP 0"]]);
+  }
+}
+console.log("✓ live: switching goes past rooms nobody can enter, and back to the one that played when there is no other");
