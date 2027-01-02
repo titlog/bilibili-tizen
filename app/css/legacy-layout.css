@@ -10,6 +10,7 @@
 .legacy-flex-gap #tabs,
 .legacy-flex-gap #account,
 .legacy-flex-gap .grid,
+.legacy-flex-gap .works,
 .legacy-flex-gap .krow,
 .legacy-flex-gap .detail-head,
 .legacy-flex-gap .actions,
@@ -64,6 +65,11 @@
     grid-template-columns: repeat(3, 576px);
     grid-gap: 32px;
 }
+.legacy-flex-gap .works {
+    display: grid;
+    grid-template-columns: repeat(6, 272px);
+    grid-gap: 32px;
+}
 .legacy-flex-gap body.density-4 .grid,
 .legacy-flex-gap body.density-4 .library-grid {
     grid-template-columns: repeat(4, 430px);
@@ -113,8 +119,10 @@
  * in a modern browser shows exactly this layout; so is gap: 0, because a
  * modern engine reads the grid-gap above as flex gap too, and 56 does not. */
 .legacy-no-grid .grid,
+.legacy-no-grid .works,
 .legacy-no-grid .library-grid { display: flex; gap: 0; margin: 0 -32px -32px 0; }
 .legacy-no-grid .grid > *,
+.legacy-no-grid .works > *,
 .legacy-no-grid .library-grid > * { margin: 0 32px 32px 0; }
 .legacy-no-grid body.density-4 .grid,
 .legacy-no-grid body.density-4 .library-grid { gap: 0; margin: 0 -24px -24px 0; }

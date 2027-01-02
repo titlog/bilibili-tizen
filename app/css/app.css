@@ -178,6 +178,36 @@ body.density-5 .card-info { display: block; margin-top: 4px; height: 47px; font-
 body.density-5 .card-byline { width: 100%; height: 24px; }
 body.density-5 .card-info-date { display: block; width: 100%; margin: 2px 0 0; font-size: 18px; }
 
+/* 番剧 国创 电影 电视剧 纪录片 (2027-01-02): whole works, so portrait posters, six to
+ * a row whatever 每行视频 says — that setting is about 16:9 pictures, and a
+ * poster is read by its picture from further off. 6×272 + 5×32 = 1792. A row is
+ * 457px tall, so two of them stand in the 964px #screen whole. */
+.works { display: flex; flex-wrap: wrap; gap: 32px; }
+.works .card.work { width: 272px; height: 457px; }
+.poster { position: relative; width: 248px; height: 331px; border-radius: 8px; overflow: hidden; background: #1c2530; }
+.poster img { width: 100%; height: 100%; object-fit: cover; }
+.work-badge {
+    position: absolute; right: 8px; top: 8px;
+    background: #00a1d6; color: #fff;
+    font-size: 20px; line-height: 28px; padding: 0 10px; border-radius: 4px;
+}
+.work-score {
+    position: absolute; right: 8px; bottom: 8px;
+    background: rgba(0,0,0,0.75); color: #ffb454;
+    font-size: 24px; font-weight: bold; padding: 2px 12px; border-radius: 4px;
+}
+/* Up to two lines (25 x 1.28 x 2 = 64), and how far it has got straight under
+ * them: the card's own height keeps the rows level, so a short name leaves its
+ * space at the bottom and not in the middle. */
+.work-title {
+    margin-top: 8px; font-size: 25px; line-height: 1.28; max-height: 64px; overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-overflow: ellipsis;
+}
+.work-note {
+    margin-top: 2px; height: 28px; line-height: 28px; font-size: 21px; color: #8b959e;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
 .empty { padding: 80px 0; font-size: 30px; color: #6b7680; text-align: center; }
 
 /* ---------------- search ---------------- */

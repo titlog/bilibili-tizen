@@ -459,7 +459,20 @@
         return d.getUTCFullYear() + "-" + two(d.getUTCMonth() + 1) + "-" + two(d.getUTCDate());
     }
 
+    /* A whole work on a poster tab: how far it has got under the title, and no
+     * uploader, views or date — a 番剧 has none of them. */
+    function workHtml(v, i) {
+        return '<div class="card focusable work" data-i="' + i + '">' +
+               '<div class="poster"><img src="' + esc(v.pic) + '" alt="">' +
+               (v.badge ? '<span class="work-badge"' +
+                   (v.badgeColor ? ' style="background:' + esc(v.badgeColor) + '"' : "") + '>' + esc(v.badge) + '</span>' : "") +
+               (v.score ? '<span class="work-score">' + esc(v.score) + '</span>' : "") + '</div>' +
+               '<div class="work-title">' + esc(v.title) + '</div>' +
+               '<div class="work-note">' + esc(v.note) + '</div></div>';
+    }
+
     function cardHtml(v, i) {
+        if (v.work) { return workHtml(v, i); }
         /* 直播: a red badge where the length goes, who and what, how many. */
         if (v.live) {
             return '<div class="card focusable" data-i="' + i + '">' +
@@ -500,8 +513,9 @@
     }
 
     function bindCardAction(card, video, folderId) {
-        /* Like / coin / favourite are for videos; a live room has none of them. */
-        if (video && video.live) { return; }
+        /* Like / coin / favourite are for videos; a live room has none of them,
+         * and neither has a whole work. */
+        if (video && (video.live || video.work)) { return; }
         card.onlongselect = function () { openActionMenu(video, folderId || 0); };
     }
 
@@ -1180,6 +1194,7 @@
     function emptyTextFor(kind) {
         if (isUp(kind)) { return "这位 UP 主还没有投稿"; }
         if (kind === "live") { return "现在没有能看的直播"; }
+        if (WORKS[kind]) { return "B 站在你所在的地区没有能看的" + TAB_NAMES[kind]; }
         return kind === "toview"
             ? "稍后再看是空的 —— 在手机或网页上点「稍后再看」，加进去的视频就会出现在这里"
             : undefined;
@@ -1299,7 +1314,7 @@
             html += '<div class="section">继续观看</div><div id="resume-row"></div>' +
                     '<div class="section">推荐</div>';
         }
-        html += '<div class="grid" id="feed-grid">';
+        html += '<div class="' + (WORKS[state.screen] ? "works" : "grid") + '" id="feed-grid">';
         for (var i = 0; i < items.length; i++) { html += cardHtml(items[i], i); }
         setScreen(html + "</div>");
         el("feed-grid").__for = state.screen;
@@ -1813,11 +1828,18 @@
      * default is the bar as it was when this was asked for, which the viewer
      * named as the default for the release. */
     var CORE_TABS = [["live", "直播"], ["dynamic", "动态"], ["mine", "我的"],
-                     ["toview", "稍后"], ["popular", "热门"], ["ranking", "排行"]];
+                     ["toview", "稍后"], ["popular", "热门"], ["ranking", "排行"],
+                     ["bangumi", "番剧"], ["guochuang", "国创"], ["movie", "电影"],
+                     ["tv", "电视剧"], ["documentary", "纪录片"]];
+    /* The tabs that hold whole works instead of uploads, as bilibili's
+     * season_type (2027-01-02, #26: 网页版的「番剧」点进去是一部部作品，电视上
+     * 最接近的「动画」是投稿的排行). 番剧 is on the bar unless the viewer has
+     * arranged it; the other four wait in 设置 → 顶栏. */
+    var WORKS = { bangumi: 1, guochuang: 4, movie: 2, tv: 5, documentary: 3 };
     var TAB_NAMES = {};
     for (var ti = 0; ti < CORE_TABS.length; ti++) { TAB_NAMES[CORE_TABS[ti][0]] = CORE_TABS[ti][1]; }
     for (var tz = 0; tz < ZONE_LIST.length; tz++) { TAB_NAMES[ZONE_LIST[tz][0]] = ZONE_LIST[tz][1]; }
-    var DEFAULT_TABS = ["live", "dynamic", "mine", "toview", "popular", "ranking", "food", "dance"];
+    var DEFAULT_TABS = ["live", "dynamic", "mine", "toview", "popular", "ranking", "bangumi", "food", "dance"];
     function chosenTabs() {
         var v = Settings.get("tabs", null);
         if (!v || typeof v.length !== "number") { v = DEFAULT_TABS; }
@@ -2003,6 +2025,20 @@
         });
     }
 
+    /* A poster tab, off bilibili's index of what this address may watch (the
+     * hot list is not cut to it: API.pgcIndex says what that looks like from
+     * abroad). The index refused is not an error page while the hot list still
+     * answers; no network is, after loadFeed's own waiting. */
+    function fetchWorks(kind, page, onOk, onFail) {
+        API.pgcIndex(WORKS[kind], page, function (items, more) { onOk(items, { more: more }); }, function (why) {
+            if (page !== 1 || /^(HTTP 0|network error|timeout)$/.test(String(why))) { onFail(why); return; }
+            API.pgcHot(WORKS[kind], function (items) {
+                report("feed", kind + " 作品库没答上（" + why + "），改用热播榜：" + items.length + " 部");
+                if (items.length) { onOk(items, { more: false }); } else { onFail(why); }
+            }, function () { onFail(why); });
+        });
+    }
+
     /* ranking answers with its full 100 in one go and has no second page. */
     function fetchPage(kind, page, onOk, onFail) {
         if (isUp(kind)) {
@@ -2010,6 +2046,7 @@
             return API.space(upMid(kind), (page > 1 && uc) ? (uc.cursor || "") : "", onOk, onFail);
         }
         if (kind === "live") { return fetchLive(page, onOk, onFail); }
+        if (WORKS[kind]) { return fetchWorks(kind, page, onOk, onFail); }
         if (kind === "ranking") { return page === 1 ? API.ranking(0, onOk, onFail) : onOk([]); }
         if (ZONES[kind]) { return page === 1 ? API.ranking(ZONES[kind], onOk, onFail) : onOk([]); }
         if (kind === "rcmd") { return API.recommended(page, onOk, onFail); }
@@ -2052,7 +2089,8 @@
         if (!/(^|\s)card(\s|$)/.test(focused.className)) { return; }
 
         var idx = Number(focused.getAttribute("data-i"));
-        if (idx < cache.items.length - 8) { return; }
+        /* Two rows from the end: six posters to a row, three to five videos. */
+        if (idx < cache.items.length - (WORKS[state.screen] ? 12 : 8)) { return; }
 
         loadingMore = true;
         var kind = state.screen, next = (cache.page || 1) + 1;
@@ -2088,7 +2126,10 @@
         });
     }
 
-    function itemKey(v) { return v.live ? (v.roomid ? "live:" + v.roomid : "") : (v.bvid || ""); }
+    function itemKey(v) {
+        if (v.work) { return "ss" + v.seasonId; }
+        return v.live ? (v.roomid ? "live:" + v.roomid : "") : (v.bvid || "");
+    }
 
     function appendCards(items, offset) {
         var grid = el("feed-grid") || screenEl.querySelector(".grid");
@@ -5107,7 +5148,8 @@
     /* A 番剧 / 影视 episode: the season first (it has the episode's bvid, cid
      * and the 正片 list), then play() with a detail carrying epId, which sends
      * every playurl request of this playback to the PGC endpoint
-     * (playDetailDash). Entered from a pinned search result, a 继续观看 card
+     * (playDetailDash). Entered from a pinned search result, a poster on the
+     * 番剧 / 国创 / 电影 / 电视剧 / 纪录片 tabs, a 继续观看 card
      * that remembers its epId, view()'s redirect_url on a card opened without
      * a cid, and the -404 after an ordinary start.
      *
@@ -5193,7 +5235,16 @@
             play(pgcEpisodeDetail(season, chosen), chosen.cid);
         }, function (why) {
             if (!stillViewing(token)) { return; }
-            cancelOpening(); pgcFailure(why, "番剧信息加载失败：");
+            cancelOpening();
+            /* On a list, and bilibili has nothing under it: taken down, or not
+             * for this region. An upload in the same place says the same
+             * (playVideo), and it is nobody's fault to report either. */
+            if (card && card.work && API.gone(why)) {
+                report("player", "不算出事（ss" + seasonId + " 列表里有、打不开）：" + why);
+                toast("这部看不了：可能已经下架，或者在你所在的地区不能看");
+                return;
+            }
+            pgcFailure(why, "番剧信息加载失败：");
         });
     }
 

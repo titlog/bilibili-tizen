@@ -43,10 +43,21 @@ var PGC = (function () {
                 return { seasonId: Number(s.season_id) || 0, title: s.season_title || "" };
             }) };
     }
+    /* One whole work out of the index (pgc/season/index/result) or the hot list
+     * (pgc/season/rank/web/list): the poster cards of 番剧 国创 电影 电视剧 纪录片.
+     * The two say the same things differently: "9.6" in `score` against
+     * 「9.6分」 in `rating`, and how far it has got on the row or under `new_ep`. */
+    function work(x) {
+        var badge = x.badge_info || {}, score = /^\d+(\.\d+)?/.exec(String(x.rating || x.score || ""));
+        return { work: true, seasonId: Number(x.season_id) || 0, title: clean(x.title), pic: x.cover || "",
+            score: score && Number(score[0]) ? score[0] : "", note: clean(x.index_show || (x.new_ep || {}).index_show),
+            badge: clean(x.badge || badge.text),
+            badgeColor: /^#[0-9a-f]{6}$/i.test(badge.bg_color || "") ? badge.bg_color : "" };
+    }
     function redirect(url) {
         var m = /\/bangumi\/play\/(ep|ss)(\d+)(?:[/?#]|$)/.exec(String(url || ""));
         return m ? { kind: m[1], id: Number(m[2]) } : null;
     }
     function preview(d) { return Number((d || {}).is_preview) === 1; }
-    return { episode: episode, search: search, season: season, redirect: redirect, preview: preview };
+    return { episode: episode, search: search, season: season, work: work, redirect: redirect, preview: preview };
 })();

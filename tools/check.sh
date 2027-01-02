@@ -48,6 +48,7 @@ node "$ROOT/tools/gated-verify.mjs" || { echo "  the ways round bilibili's gates
 node "$ROOT/tools/nav-verify.mjs" || { echo "  remote navigation regressed"; exit 1; }
 node "$ROOT/tools/hold-speed-verify.mjs" || { echo "  temporary hold speed regressed"; exit 1; }
 node "$ROOT/tools/pgc-verify.mjs" || exit 1
+node "$ROOT/tools/works-verify.mjs" || { echo "  the 番剧 / 国创 / 电影 / 电视剧 / 纪录片 pages regressed"; exit 1; }
 node "$ROOT/tools/episode-nav-verify.mjs" || { echo "  episode shortcuts regressed"; exit 1; }
 node "$ROOT/tools/autonext-verify.mjs" >/dev/null || { echo "  autoplay of the next part / episode regressed (node tools/autonext-verify.mjs)"; exit 1; }
 node "$ROOT/tools/subtitle-controls-verify.mjs" || exit 1

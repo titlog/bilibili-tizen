@@ -3296,6 +3296,141 @@ var SelfTest = (function () {
         }]
     );
 
+    /* 番剧 国创 电影 电视剧 纪录片 (2027-01-02, #26): whole works as posters. Run
+     * alone with --pgc. The one episode changed on the way is how 「接着上次那集」
+     * shows: a work opened for the first time always starts at its first.
+     * Leaves that episode in this set's own history, as every step that plays
+     * something does. */
+    var wx = { tries: 0 };
+    function wxCards() { return document.querySelectorAll("#feed-grid .card.work"); }
+    function wxHere() {
+        var c = Nav.current(), v = c && c.__video;
+        return { ss: v && v.work ? v.seasonId : 0, top: document.getElementById("screen").scrollTop };
+    }
+    function wxSame() {
+        var h = wxHere();
+        return h.ss === wx.at.ss && h.top === wx.at.top ? null
+             : "回来的不是同一张海报（去时 ss" + wx.at.ss + " @" + wx.at.top + "，回来 ss" + h.ss + " @" + h.top + "）";
+    }
+    function wxBack() {
+        for (var i = 0; i < 3 && !visible("shell"); i++) { key(KEY.RETURN); }
+        return visible("shell");
+    }
+    steps.push(
+        ["番剧页：打开，是一部部作品的海报，一行六部", 500, function () {
+            if (!wx.opened) {
+                wx.opened = true;
+                wxBack();
+                var tab = document.querySelector('#tabs .tab[data-screen="bangumi"]');
+                if (tab) { Nav.focus(tab); key(KEY.ENTER); }
+                else { post("番剧不在这台电视的顶栏上，直接打开"); window.__stLoadFeed("bangumi"); }
+                return WAIT;
+            }
+            var cards = wxCards(), row = 0, i;
+            if (!cards.length) { return WAIT; }
+            for (i = 0; i < cards.length; i++) { if (cards[i].offsetTop === cards[0].offsetTop) { row++; } }
+            var p = cards[0].querySelector(".poster");
+            post("番剧页：先画 " + cards.length + " 部，一行 " + row + " 部，海报 " + p.offsetWidth + "x" + p.offsetHeight +
+                 "，一张卡片高 " + cards[0].offsetHeight);
+            return row === 6 && p.offsetHeight > p.offsetWidth ? null : "海报没有排成一行六部";
+        }, 20000, "20 秒了一张海报都没有"],
+        ["番剧页：头两行的海报图都到了", 300, function () {
+            var cards = wxCards(), i, img;
+            for (i = 0; i < 12 && i < cards.length; i++) {
+                img = cards[i].querySelector("img");
+                if (!img.complete || !img.naturalWidth) { return WAIT; }
+            }
+            return null;
+        }, 20000, "20 秒了头两行还有海报没到"],
+        ["番剧页：往下翻三页，没有重复", 200, function () {
+            var cards = wxCards(), seen = {}, i;
+            if (cards.length <= 90) { key(KEY.DOWN); key(KEY.DOWN); return WAIT; }
+            for (i = 0; i < cards.length; i++) {
+                if (seen[cards[i].__video.seasonId]) { return "ss" + cards[i].__video.seasonId + " 出现了两次"; }
+                seen[cards[i].__video.seasonId] = 1;
+            }
+            post("番剧页：翻到 " + cards.length + " 部，焦点在第 " + (Number(Nav.current().getAttribute("data-i")) + 1) + " 部");
+            return null;
+        }, 40000, function () { return "40 秒了还是 " + wxCards().length + " 部"; }],
+        ["番剧页：翻到深处打开一部，放不放得了都回到同一张海报", 300, function () {
+            if (!wx.at) {
+                wx.at = wxHere();
+                document.getElementById("toast").className = "hidden";
+                key(KEY.ENTER);
+                return WAIT;
+            }
+            var st = window.__stStrongState(), t = document.getElementById("toast");
+            if (st && st.shown) { post("番剧页：这一部放出来了"); wxBack(); return wxSame(); }
+            if (!visible("shell")) { return WAIT; }
+            post("番剧页：这一部没放，屏幕上说「" + (t.className !== "hidden" ? t.textContent : "") + "」");
+            return wxSame();
+        }, 40000, "40 秒了既没出画面也没回到网格"],
+        ["番剧页：打开一部免费的，走番剧路径出画面", 500, function () {
+            if (!wx.fresh) { wx.fresh = true; wxBack(); window.__stLoadFeed("bangumi"); return WAIT; }
+            var cards = wxCards(), st = window.__stStrongState(), i, v;
+            if (st && st.shown) {
+                wx.ep = st.epId;
+                return wx.ep ? null : "出画面了，但走的不是番剧路径";
+            }
+            if (!visible("shell") || !cards.length) { return WAIT; }
+            /* From the second row: free, and with a second episode to change to. */
+            for (i = 6 + wx.tries; i < cards.length; i++) {
+                v = cards[i].__video;
+                if (/会员|付费|特价|预告/.test(v.badge) || !(Number((/[第全](\d+)/.exec(v.note) || [])[1]) > 2)) { continue; }
+                if (wx.tries > 20) { break; }
+                wx.tries = i - 5;
+                Nav.focus(cards[i]);
+                wx.at = wxHere();
+                key(KEY.ENTER);
+                return WAIT;
+            }
+            return "没有一部放得出来";
+        }, 60000, "60 秒了没有放出来"],
+        ["番剧页：面板里换一集", 500, function () {
+            var st = window.__stStrongState(), chips, i;
+            if (!wx.ep) { return "上一步没放出来"; }
+            if (!wx.changed) {
+                if (!visible("options")) { key(KEY.DOWN); return WAIT; }
+                chips = document.querySelectorAll("#opt-season .opt");
+                for (i = 0; i < chips.length; i++) {
+                    if (!/\bcurrent\b/.test(chips[i].className) && !/会员|付费|预告/.test(chips[i].textContent)) {
+                        wx.changed = true;
+                        Nav.focus(chips[i]);
+                        key(KEY.ENTER);
+                        return WAIT;
+                    }
+                }
+                return WAIT;
+            }
+            if (visible("shell")) { return "换一集之后退回了网格"; }
+            if (!st || !st.shown || st.epId === wx.ep || swPos() < 6000) { return WAIT; }
+            wx.ep2 = st.epId;
+            return null;
+        }, 60000, "60 秒了没换成另一集"],
+        ["番剧页：返回，停在刚才那张海报上", 500, function () {
+            return wxBack() ? wxSame() : "返回键没有回到网格";
+        }],
+        ["番剧页：再按确认，接着放刚才那一集", 800, function () {
+            if (!wx.again) { wx.again = true; key(KEY.ENTER); return WAIT; }
+            var st = window.__stStrongState();
+            if (!st || !st.shown) { return visible("shell") ? "退回了网格" : WAIT; }
+            return st.epId === wx.ep2 ? null : "放的是 ep" + st.epId + "，刚才看的是 ep" + wx.ep2;
+        }, 40000, "40 秒没出画面"],
+        ["番剧页：国创、电影、电视剧、纪录片都有海报", 300, function () {
+            var kinds = ["guochuang", "movie", "tv", "documentary"];
+            if (wx.kind === undefined) { wxBack(); wx.kind = 0; window.__stLoadFeed(kinds[0]); return WAIT; }
+            if (!wxCards().length) { return WAIT; }
+            post(kinds[wx.kind] + "：" + wxCards().length + " 部");
+            if (++wx.kind === kinds.length) { return null; }
+            window.__stLoadFeed(kinds[wx.kind]);
+            return WAIT;
+        }, 40000, function () { return "第 " + (wx.kind + 1) + " 个页签一张海报都没有"; }],
+        ["番剧页：退出，回到推荐", 500, function () {
+            if (!wx.home) { wx.home = true; wxBack(); window.__stLoadFeed("rcmd"); return WAIT; }
+            return count("#feed-grid .card") && !wxCards().length ? null : WAIT;
+        }, 20000, "20 秒了没有回到推荐"]
+    );
+
     /* --wakeupdate (12-01): a version downloaded before the set slept goes in
      * when it wakes (update.js 「applyWhenOnline」) — at once on the home screen; at
      * the end of the video when one was playing. Three loads of the page, the
@@ -3469,6 +3604,7 @@ var SelfTest = (function () {
     function run() {
         var i = 0, failures = 0;
         if (SELFTEST === "live") { steps = steps.filter(function (s) { return /^直播/.test(s[0]); }); }
+        if (SELFTEST === "pgc") { steps = steps.filter(function (s) { return /^番剧页/.test(s[0]); }); }
         if (SELFTEST === "uhd") { steps = uhdSteps; window.__stNoHistory = true; }
         if (SELFTEST === "subtitles") { steps = controlSteps; window.__stNoHistory = true; }
         if (SELFTEST === "dmperf") { steps = dmperfSteps; }

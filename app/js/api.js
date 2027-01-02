@@ -337,6 +337,18 @@ var API = (function () {
 
     function pgcEpisodeThumb(e) { e.pic = thumb(e.pic); }
 
+    /* 248×331 is .poster (app.css), the same at every 每行视频. */
+    function pgcWorks(d) {
+        var raw = (d && d.list) || [], out = [];
+        for (var i = 0; i < raw.length; i++) {
+            var w = PGC.work(raw[i] || {});
+            if (!w.seasonId) { continue; }
+            w.pic = thumb(w.pic, 248, 331);
+            out.push(w);
+        }
+        return out;
+    }
+
     function stripEm(s) {
         return String(s || "").replace(/<[^>]+>/g, "");
     }
@@ -1035,6 +1047,28 @@ var API = (function () {
                     return show;
                 }));
             }, onFail);
+        },
+
+        /* Whole works for the poster tabs (2027-01-02): `type` is bilibili's
+         * season_type — 番剧 1, 电影 2, 纪录片 3, 国创 4, 电视剧 5. The index in its
+         * own default order (8, 综合排序) is what is hot now, then everything
+         * else, 30 a page — and only what may be watched from this address:
+         * from the Netherlands none of 41 works tried out of it was refused for
+         * the region, and every one of the first sixteen 番剧 and films on the
+         * hot list was (-10403): that list is the same for the whole world. So the hot list is
+         * only what to show when the index will not answer. Both answer code 0
+         * with no session, signature or cookie, and neither is personal: no
+         * key goes with them. */
+        pgcIndex: function (type, page, onOk, onFail) {
+            getJson(BASE + "/pgc/season/index/result?season_type=" + type + "&st=" + type +
+                    "&order=8&sort=0&page=" + page + "&pagesize=30&type=1", function (d) {
+                onOk(pgcWorks(d), !!(d && Number(d.has_next)));
+            }, onFail, true);
+        },
+        pgcHot: function (type, onOk, onFail) {
+            getJson(BASE + "/pgc/season/rank/web/list?day=3&season_type=" + type, function (d) {
+                onOk(pgcWorks(d));
+            }, onFail, true);
         },
 
         pgcSeason: function (id, isEpisode, onOk, onFail) {

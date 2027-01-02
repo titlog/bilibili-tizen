@@ -161,7 +161,7 @@ zsh tools/deploy.sh     # check, sign, install, launch — about 15 seconds
 
 ## What it does and doesn't do
 
-**Does**: recommendations / live / popular / rankings / zones / dynamic feed /
+**Does**: recommendations / live / popular / rankings / anime / zones / dynamic feed /
 watch-later / search with the TV's own Chinese IME, multi-part uploads, resume
 (remembers which part, picks up from the phone), autoplay next, scrub previews,
 parts and related videos over a running video, uploader pages (press the
@@ -169,13 +169,20 @@ uploader's name in the panel, or 右 on the end-of-video screen, for everything
 they have posted; 返回 goes back to the tab you came from). It takes about
 **2.5–3.5 s** from pressing OK to a picture, 1080p H.265.
 
+**Anime** (番剧 in the top bar): whole series as posters, with their score and latest
+episode; the popular ones come first, then everything you can watch where you
+are. OK carries on with the episode you watched last, and the playback panel lists
+the rest. Chinese animation (国创), films (电影), TV drama (电视剧) and documentaries
+(纪录片) have the same page: add them to the top bar in 设置. Titles marked 大会员 need
+a bilibili membership.
+
 **Live** (直播 in the top bar): the streamers you follow who are live come first,
 then everything live on the site by popularity; inside a room, up and down change
 room the way a TV changes channel (a setting makes up / down open a room list
 instead, switching only on OK). Signed out it is 720p. **Live danmaku** are on by
 default; left / right open a small panel for their amount, opacity and size, and the
-room's quality. **Your own top bar**: in 设置, add or remove 直播, 动态, 我的, 稍后, 热门, 排行
-and any of the 30 zones, and put them in your own order (推荐 stays first, 搜索
+room's quality. **Your own top bar**: in 设置, add or remove 直播, 动态, 我的, 稍后, 热门, 排行,
+番剧, 国创, 电影, 电视剧, 纪录片 and any of the 30 zones, and put them in your own order (推荐 stays first, 搜索
 and 设置 last); the bar slides sideways with the focus when it does not fit. Multi-part
 uploads list their parts in one sliding row in the playback panel.
 

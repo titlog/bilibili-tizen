@@ -57,6 +57,7 @@ zsh tools/deploy.sh --tokenswap # 只测「播放中 web 令牌被拒 → 换强
 zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，使用真实媒体
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --live      # 只跑 --selftest 里直播那些步（约 3 分钟）
+zsh tools/deploy.sh --pgc       # 只跑 --selftest 里番剧页那些步（海报页、翻页、打开、换集、返回、接着放，约 1 分钟）
 zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
@@ -226,7 +227,10 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   15 秒、字节在而首帧出不来 4 秒。**「画面卡住、时间在走」从网页这一侧看不出来**：`requestVideoFrameCallback`、
   `getVideoPlaybackQuality` 在这台电视上都不报帧。**卡在片尾**（缓冲用完、缓冲末端离标的时长不到 1.5 秒）3 秒就当播完、
   走 `ended`：有的文件比标的时长短半秒，`ended` 永远不来（11-12，看门狗当断连重建了 12 分钟，最后报「视频流被拒绝（403）」）。
-- **番剧走 PGC**（`playPgc`：先 `pgc/view/web/season` 拿这一集的 bvid/cid，再 `play()` 一个带 `epId` 的 detail）：入口只有搜索置顶、
+- **顶栏的番剧 / 国创 / 电影 / 电视剧 / 纪录片是整部作品**（2027-01-02，issue #26）：`WORKS`（页签 → season_type），卡片 `{ work: true, seasonId, … }`，没有 bvid；
+  取的是作品库（`pgc/season/index/result`，order=8，不带 key），**它只列这个地址看得了的；热播榜不分地区**（荷兰：番剧和电影前 16 部全是 -10403），
+  只在作品库被拒时顶上（`fetchWorks`）。竖海报一行六部（`.works`，不跟每行视频走）。只有番剧在默认顶栏。→ `docs/界面与交互.md`「番剧、国创、电影、电视剧、纪录片的页签」
+- **番剧走 PGC**（`playPgc`：先 `pgc/view/web/season` 拿这一集的 bvid/cid，再 `play()` 一个带 `epId` 的 detail）：入口只有上面那些页签、搜索置顶、
   记着 `epId` 的继续观看卡片、没带 cid 的卡片被 view 指到番剧、开播 -404 之后 view 指到番剧。每一条要地址的路都经过 `playDetailDash`、
   **都拒 `is_preview=1`**（漏一条就把试看当正片放）；不走渐进流和 UGC 预取。**web 令牌被拒就换番剧 app 端点的强令牌**（`mintStrong(…, epId)` →
   `API.playurlPgcStrong`，11-29：三台 web 令牌整天被拒的电视一集番剧都放不了，阶梯每一档都 403）：开播「近来被拒」、播放中换令牌、出错重建、
@@ -403,7 +407,7 @@ app/          客户端
   js/livedm.js   直播弹幕：getConf 取令牌、WebSocket、拆包、挑出文字弹幕；左 / 右键开关在 app.js 的 liveKey
   js/episode-nav.js  上一集 / 下一集：先分 P、再合集（面板按钮和自动连播共用），由 tools/episode-nav-verify.mjs 验证
   js/hold-speed.js   播放中长按确认临时 2 倍速：一次按压从按下到松开的状态，由 tools/hold-speed-verify.mjs 验证
-  js/pgc.js      番剧 / 影视（PGC）响应的归一化：搜索置顶、season、redirect_url、试看判定
+  js/pgc.js      番剧 / 影视（PGC）响应的归一化：搜索置顶、作品库和热播榜的一部、season、redirect_url、试看判定
   js/resume.js   每个视频看到哪了 —— 按账号隔离，也按分 P 记录
   js/settings.js 跨会话保留的偏好（属于这台电视，不属于某个人）
   js/app.js      各屏幕与路由
@@ -431,6 +435,7 @@ tools/
                       会连哔哩哔哩，跑一次就好），先出到 dist/readme-shots 挑过再放进 docs/screenshots
   update-key.mjs      生成签名钥匙（只在换钥匙时用；--show 查对不对得上）
   pgc-verify.mjs      番剧：响应归一化、试看拒播、哪些卡片走番剧、开哪一集（没有正片的开花絮里第一个能放的）、搜索置顶折段、继续观看保留 ep_id、花絮 20 个一页；卡发布
+  works-verify.mjs    顶栏的番剧 / 国创 / 电影 / 电视剧 / 纪录片：两种条目、作品库翻页、不重复、被拒改用热播榜、接着放哪集、没有长按菜单、放不了只说不上传、默认顶栏；卡发布
   gated-verify.mjs    绕过 bilibili 的几道闸：排行 -352 的退路、写操作被网关按 Origin 拒后改走框、view 两个都 412 改问 app 端、aid↔bvid；卡发布
   diag-verify.mjs     诊断日志：去隐私、什么时候传什么时候不传、上次启动走到哪了、worker 收什么拒什么（node:sqlite 冒充 D1）、app.js 里没包的标题；卡发布
   diag-logs.mjs       读接收端里的诊断日志（令牌在 ~/.bilibili-tizen-diag-token；--app 写 bilibili 或 bilibili-tizen 都行）
