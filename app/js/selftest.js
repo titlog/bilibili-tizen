@@ -3435,19 +3435,21 @@ var SelfTest = (function () {
         /* 「SDR增强」 (2027-01-02, #26), on a free episode that bilibili hands over
          * in 4K, in both looks, to any account signed in. Should it stop,
          * API._selftest.fakeLooks makes up the missing one from the episode's
-         * best file; the first step's log says what was really given. */
+         * best file; the first step's log says what was really given. Not an
+         * episode --nextep plays: its seek got the 4K file put down as bad, and
+         * for the next five minutes that episode had no 4K to choose. */
         ["番剧页：B 站给这台电视列出了「SDR增强」", 300, function () {
             if (!wx.sdr) {
                 wx.sdr = {};
-                API.playurlDash("", 1022370693, 120, function (d) { wx.sdr.list = d.acceptQuality; wx.sdr.web = wxFiles(d); },
-                                function (why) { wx.sdr.why = why; }, 733316);
-                API.playurlPgcStrong(733316, 1022370693, 120, function (d) { wx.sdr.app = wxFiles(d); },
+                API.playurlDash("", 1024372711, 120, function (d) { wx.sdr.list = d.acceptQuality; wx.sdr.web = wxFiles(d); },
+                                function (why) { wx.sdr.why = why; }, 733320);
+                API.playurlPgcStrong(733320, 1024372711, 120, function (d) { wx.sdr.app = wxFiles(d); },
                                      function (why) { wx.sdr.app = why; });
                 return WAIT;
             }
             if (wx.sdr.why) { return "问不到：" + wx.sdr.why; }
             if (!wx.sdr.list || !wx.sdr.app) { return WAIT; }
-            post("《凡人修仙传》第一集列出的画质：" + wx.sdr.list.join(","));
+            post("《凡人修仙传》第五集列出的画质：" + wx.sdr.list.join(","));
             post("web 端点给的文件：" + wx.sdr.web);
             post("app 端点给的文件：" + wx.sdr.app);
             return wx.sdr.list.indexOf(122) >= 0 ? null : "没有 122";
@@ -3462,7 +3464,7 @@ var SelfTest = (function () {
                 /* On the web manifest, so that the refusal below has something
                  * to trade — a real one minutes ago would start on the strong. */
                 window.__stForgetRefusal();
-                window.__stOpenCard({ epId: 733316, seasonId: 28747, title: "", pic: "" });
+                window.__stOpenCard({ epId: 733320, seasonId: 28747, title: "", pic: "" });
                 return WAIT;
             }
             if (!q.picked) {
@@ -3499,7 +3501,7 @@ var SelfTest = (function () {
                 return WAIT;
             }
             if (visible("shell")) { return "换一集之后退回了网格"; }
-            if (!st || !st.shown || st.epId === 733316 || swPos() < 3000 || wxBadge() !== "4K SDR 增强") { return WAIT; }
+            if (!st || !st.shown || st.epId === 733320 || swPos() < 3000 || wxBadge() !== "4K SDR 增强") { return WAIT; }
             if (!visible("options")) { key(KEY.DOWN); return WAIT; }
             Nav.focus(document.getElementById("panel-quality"));
             key(KEY.ENTER);
