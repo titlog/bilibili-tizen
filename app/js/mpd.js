@@ -115,6 +115,21 @@ var Mpd = (function () {
         return supportCache[codecs];
     }
 
+    /* 「SDR增强」 (qn 122, episodes only — api.js fnvalPgc) is not a tier above
+     * 4K (120): same size, same codecs, another look of the same picture. One of
+     * the two goes in a manifest, never both — the player steps between what is
+     * in there on bandwidth alone, and the picture would change its look in the
+     * middle of a scene. 122 only when the cap is 122, which is the viewer
+     * picking it in the panel; a family without it keeps its 120. */
+    var UHD = 120, UHD_SDR_PLUS = 122;
+    function oneLook(list, maxId) {
+        var out = UHD_SDR_PLUS;
+        for (var i = 0; maxId >= UHD_SDR_PLUS && i < list.length; i++) {
+            if (list[i].id === UHD_SDR_PLUS) { out = UHD; }
+        }
+        return list.filter(function (r) { return r.id !== out; });
+    }
+
     var chosen = "";
     var topBw = 0;       /* the highest video bandwidth in the last build, for the buffer budget in player.js */
     /* The video reps the last build wrote, best first, as {id, width, height,
@@ -179,7 +194,7 @@ var Mpd = (function () {
             if (!allOk || !reps.length) { continue; }
             if (fam !== "avc1" && topOf(fam) < baseline) { continue; }
             chosen = fam;
-            return reps;
+            return oneLook(reps, maxId);
         }
         chosen = "";
         return [];
@@ -233,6 +248,7 @@ var Mpd = (function () {
             return fam;
         },
         family: family,
+        oneLook: oneLook,
 
         peek: function (dash, maxId) {
             if (!dash) { return { video: null, audio: null }; }

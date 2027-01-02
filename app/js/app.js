@@ -6612,19 +6612,35 @@
      * never touches the settings page's cap (`maxQn`), so one stuttering
      * video picked down to 480P does not make every later one 480P. Changing
      * it starts the video again where it is, through play() — the road every
-     * episode change already takes — rather than swapping tracks in place. */
-    var videoQn = { bvid: "", qn: 0 };
+     * episode change already takes — rather than swapping tracks in place.
+     *
+     * A season's episodes are one video in this (2027-01-02, #26): each has
+     * its own bvid, and picking 「4K SDR 增强」 again at the start of every
+     * episode of a 200-episode series is not a choice, it is a chore. `season`
+     * is what carries it from one to the next (keepSeasonQn). */
+    var videoQn = { bvid: "", qn: 0, season: 0 };
     function qnCapFor(bvid) { return videoQn.qn && bvid && bvid === videoQn.bvid ? videoQn.qn : Settings.savedQnCap(); }
     function qnCap() { return qnCapFor(playing && playing.detail && playing.detail.bvid); }
     /* Settings carries the same number for player.js, which builds the
      * manifest under Settings.qnCap(). Every change of videoQn goes through here. */
-    function setVideoQn(bvid, qn) {
-        videoQn = { bvid: qn ? bvid : "", qn: qn };
+    function setVideoQn(bvid, qn, season) {
+        videoQn = { bvid: qn ? bvid : "", qn: qn, season: (qn && season) || 0 };
         Settings.setVideoQnCap(qn);
+    }
+    /* Another video starts: the pick goes, unless this is the next episode of
+     * the season it was made in. */
+    function keepSeasonQn(detail) {
+        if (detail && detail.bvid && detail.bvid === videoQn.bvid) { return; }
+        if (detail && detail.bvid && videoQn.qn && detail.epId && videoQn.season && detail.seasonId === videoQn.season) {
+            videoQn.bvid = detail.bvid;
+            report("player", "同一部的另一集，接着用选过的画质上限 qn" + videoQn.qn);
+            return;
+        }
+        setVideoQn("", 0);
     }
 
     var QUALITY_NAMES = {
-        127: "8K", 120: "4K", 116: "1080P60", 112: "1080P+",
+        127: "8K", 122: "4K SDR 增强", 120: "4K", 116: "1080P60", 112: "1080P+",
         80: "1080P", 74: "720P60", 64: "720P", 32: "480P", 16: "360P"
     };
 
@@ -7200,7 +7216,7 @@
             sub === "empty" ? "无可用字幕" : loaded ? (loaded.lan_doc || loaded.lan) : "正在获取…";
         el("panel-subtitles").textContent = "字幕 " + subLabel;
         var nowQ = playing.quality ? (QUALITY_NAMES[playing.quality] || ("QN " + playing.quality)) : "";
-        el("panel-quality").textContent = "画质 " + (videoQn.qn ? (nowQ || QN_LABELS[videoQn.qn]) : "自动" + (nowQ ? "（" + nowQ + "）" : ""));
+        el("panel-quality").textContent = "画质 " + (videoQn.qn ? (nowQ || QN_LABELS[videoQn.qn] || QUALITY_NAMES[videoQn.qn]) : "自动" + (nowQ ? "（" + nowQ + "）" : ""));
         el("panel-autoplay").textContent = "自动连播 " + (autoNextEnabled() ? "开" : "关");
         var preferredLanguage = Settings.subtitleLanguage();
         var status = el("playback-control-status");
@@ -7233,9 +7249,28 @@
             if (!best) { continue; }
             if (at[best] !== undefined) { out[at[best]].value = String(steps[i]); continue; }
             at[best] = out.length;
-            out.push({ value: String(steps[i]), label: have.length ? (QUALITY_NAMES[best] || ("QN " + best)) : QN_LABELS[steps[i]] });
+            out.push({ value: String(steps[i]), best: best,
+                       label: have.length ? (QUALITY_NAMES[best] || ("QN " + best)) : QN_LABELS[steps[i]] });
+        }
+        /* 4K's other look (#26), on the episodes that have it: beside 4K, not
+         * above it, and 4K by the name the web gives it, so the two can be told
+         * apart. Not where this set's player has dropped plain 4K: same size,
+         * same codecs. */
+        if (have.indexOf(122) >= 0 && cannot.indexOf(120) < 0) {
+            if (at[120] !== undefined) { out[at[120]].label = "4K 超高清"; }
+            out.splice(at[120] === undefined ? 0 : at[120] + 1, 0, { value: "122", best: 122, label: QUALITY_NAMES[122] });
         }
         return out;
+    }
+    /* Which of them the pick is. A season's pick can meet an episode without
+     * that tier; what it gets there is the best one under it. */
+    function pickedChoice(list) {
+        var best = null;
+        for (var i = 0; videoQn.qn && i < list.length; i++) {
+            if (Number(list[i].value) === videoQn.qn) { return list[i].value; }
+            if (list[i].best <= videoQn.qn && (!best || list[i].best > best.best)) { best = list[i]; }
+        }
+        return best ? best.value : "0";
     }
 
     function setVideoQuality(qn) {
@@ -7245,7 +7280,7 @@
         var detail = playing.detail, cid = playing.cid;
         var at = Player.hasPosition() ? Player.position() : lastKnownPosition;
         var wasPaused = Player.userPaused();
-        setVideoQn(detail.bvid, qn);
+        setVideoQn(detail.bvid, qn, detail.epId && detail.seasonId);
         report("player", "这个视频的画质上限=" + (qn ? "qn" + qn : "自动（设置里 qn" + Settings.savedQnCap() + "）") +
                "，从 " + fmt(at) + (wasPaused ? " 暂停着" : "") + " 重开");
         play(detail, cid, at, wasPaused);
@@ -7256,8 +7291,9 @@
         var box = el("playback-choices"), entries = [], current = "", i;
         var ring = Nav.current(), keep = ring && box.contains(ring) ? ring.getAttribute("data-playback-choice") : null;
         if (playbackChoice === "quality") {
-            entries = [{ value: "0", label: "自动（设置里的上限 " + QN_LABELS[Settings.savedQnCap()] + "）" }].concat(videoQualityChoices());
-            current = String(videoQn.qn || 0);
+            var tierList = videoQualityChoices();
+            entries = [{ value: "0", label: "自动（设置里的上限 " + QN_LABELS[Settings.savedQnCap()] + "）" }].concat(tierList);
+            current = pickedChoice(tierList);
             var qhtml = "";
             for (i = 0; i < entries.length; i++) {
                 qhtml += '<div class="opt focusable' + (entries[i].value === current ? " current" : "") +
@@ -7902,7 +7938,7 @@
 
     function play(detail, cid, keepAtMs, keepPaused) {
         holdSpeed.cancel("new video");
-        if (!detail || detail.bvid !== videoQn.bvid) { setVideoQn("", 0); }
+        keepSeasonQn(detail);
         if (detail && detail.bvid) { playedSinceGrid[detail.bvid] = 1; }
         /* Every per-video piece of player state is cleared here. Leaving any of
          * it behind is invisible until the exact moment it matters: the scrub
@@ -9159,8 +9195,9 @@
             if (!playing) { return; }
             var dropped = data.dropped || [], mine = false;
             for (var di = 0; di < dropped.length; di++) { if (videoQn.qn && dropped[di] <= videoQn.qn) { mine = true; } }
-            if (mine && !playing.tierTold) {
-                playing.tierTold = true;
+            /* Once per pick, too: a season's goes on to every next episode. */
+            if (mine && !playing.tierTold && !videoQn.told) {
+                playing.tierTold = videoQn.told = true;
                 var topName = QUALITY_NAMES[Math.max.apply(null, dropped)] || ("QN " + Math.max.apply(null, dropped));
                 toast("这台电视的播放器用不了 " + topName + "，放的是 " +
                       (data.kept ? (QUALITY_NAMES[data.kept] || ("QN " + data.kept)) : "低一档"));

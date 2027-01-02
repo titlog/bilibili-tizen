@@ -17,6 +17,10 @@ var Settings = (function () {
      * 所以默认值只在大会员身上起作用，其他人和以前一模一样。8K / HDR / 杜比视界不在选项里：这台电视 4K、
      * 那几档要别的 fnval 位和色彩处理，没验证过。 */
     var QN_STEPS = [120, 112, 80, 64, 32];
+    /* 「SDR增强」(#26): 4K in another look. The panel offers it on the episodes
+     * that have it; a television-wide setting for what most videos do not
+     * have would only be a second name for 4K. */
+    var QN_PICK_ONLY = 122;
     /* 播放面板「画质」(11-08): the playing video's own cap, set and cleared by
      * app.js. Never stored — it is not a preference of this television — but
      * it lives here so that everything that asks qnCap(), player.js's manifest
@@ -43,7 +47,7 @@ var Settings = (function () {
         qnCap: function () { return videoCap || this.savedQnCap(); },
         setVideoQnCap: function (q) {
             q = Number(q) || 0;
-            videoCap = QN_STEPS.indexOf(q) >= 0 ? q : 0;
+            videoCap = QN_STEPS.indexOf(q) >= 0 || q === QN_PICK_ONLY ? q : 0;
         },
         subtitleLanguage: function () {
             var lang = this.get("subtitleLanguage", "");

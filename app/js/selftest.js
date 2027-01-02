@@ -3316,6 +3316,13 @@ var SelfTest = (function () {
         for (var i = 0; i < 3 && !visible("shell"); i++) { key(KEY.RETURN); }
         return visible("shell");
     }
+    function wxFiles(d) {
+        return (d.video || []).map(function (r) {
+            return r.id + " " + String(r.codecs).split(".")[0] + " " + r.width + "x" + r.height + " " + Math.round(r.bandwidth / 1000) + "k";
+        }).join(" · ");
+    }
+    function wxTiers() { return Mpd.builtVideos().map(function (r) { return r.id; }); }
+    function wxBadge() { return document.getElementById("player-quality").textContent; }
     steps.push(
         ["番剧页：打开，是一部部作品的海报，一行六部", 500, function () {
             if (!wx.opened) {
@@ -3425,6 +3432,103 @@ var SelfTest = (function () {
             window.__stLoadFeed(kinds[wx.kind]);
             return WAIT;
         }, 40000, function () { return "第 " + (wx.kind + 1) + " 个页签一张海报都没有"; }],
+        /* 「SDR增强」 (2027-01-02, #26), on a free episode that bilibili hands over
+         * in 4K, in both looks, to any account signed in. Should it stop,
+         * API._selftest.fakeLooks makes up the missing one from the episode's
+         * best file; the first step's log says what was really given. */
+        ["番剧页：B 站给这台电视列出了「SDR增强」", 300, function () {
+            if (!wx.sdr) {
+                wx.sdr = {};
+                API.playurlDash("", 1022370693, 120, function (d) { wx.sdr.list = d.acceptQuality; wx.sdr.web = wxFiles(d); },
+                                function (why) { wx.sdr.why = why; }, 733316);
+                API.playurlPgcStrong(733316, 1022370693, 120, function (d) { wx.sdr.app = wxFiles(d); },
+                                     function (why) { wx.sdr.app = why; });
+                return WAIT;
+            }
+            if (wx.sdr.why) { return "问不到：" + wx.sdr.why; }
+            if (!wx.sdr.list || !wx.sdr.app) { return WAIT; }
+            post("《凡人修仙传》第一集列出的画质：" + wx.sdr.list.join(","));
+            post("web 端点给的文件：" + wx.sdr.web);
+            post("app 端点给的文件：" + wx.sdr.app);
+            return wx.sdr.list.indexOf(122) >= 0 ? null : "没有 122";
+        }, 20000, "20 秒没有回答"],
+        ["番剧页：画质里选「4K SDR 增强」，从原处接着放", 500, function () {
+            var q = wx.sdr, st = window.__stStrongState(), i, opts, names = [];
+            if (!q.opened) {
+                q.opened = true;
+                wxBack();
+                window.__stNoHistory = true;
+                API._selftest.fakeLooks(true);
+                /* On the web manifest, so that the refusal below has something
+                 * to trade — a real one minutes ago would start on the strong. */
+                window.__stForgetRefusal();
+                window.__stOpenCard({ epId: 733316, seasonId: 28747, title: "", pic: "" });
+                return WAIT;
+            }
+            if (!q.picked) {
+                if (!st || !st.shown || swPos() < 4000) { return WAIT; }
+                if (wxTiers().indexOf(122) >= 0) { return "没选就用上了 SDR 增强（清单 " + wxTiers() + "）"; }
+                if (!visible("options")) { q.before = wxBadge(); key(KEY.DOWN); return WAIT; }
+                Nav.focus(document.getElementById("panel-quality"));
+                key(KEY.ENTER);
+                opts = document.querySelectorAll("#playback-choices .opt");
+                for (i = 0; i < opts.length; i++) { names.push(opts[i].textContent); }
+                post("选之前 " + q.before + "，清单 " + wxTiers() + "；画质：" + names.join(" · "));
+                if (!/^4K 超高清$/.test(names[1]) || !/^4K SDR 增强$/.test(names[2])) { return "画质选项不对"; }
+                q.picked = true;
+                q.at = swPos();
+                window.__stForgetRefusal();
+                Nav.focus(opts[2]);
+                key(KEY.ENTER);
+                return WAIT;
+            }
+            if (visible("shell")) { return "换画质退回了网格"; }
+            if (visible("player-loading") || !st || !st.shown || swPos() < q.at + 3000 || wxBadge() !== "4K SDR 增强") { return WAIT; }
+            post("选了以后：" + wxBadge() + "，清单 " + wxTiers() + "，从 " + Math.round(q.at / 1000) + " 秒接着放到 " + Math.round(swPos() / 1000) + " 秒");
+            return Settings.qnCap() === 122 && wxTiers().indexOf(122) >= 0 && wxTiers().indexOf(120) < 0 ? null : "清单不对";
+        }, 60000, function () { return "60 秒没在 SDR 增强上放起来（" + wxBadge() + "，清单 " + wxTiers() + "）"; }],
+        ["番剧页：下一集接着用它", 500, function () {
+            var q = wx.sdr, st = window.__stStrongState(), cur;
+            if (!q.next) {
+                if (!visible("options")) { key(KEY.DOWN); return WAIT; }
+                if (!visible("panel-next-episode")) { return "面板里没有下一集"; }
+                q.next = true;
+                window.__stForgetRefusal();
+                Nav.focus(document.getElementById("panel-next-episode"));
+                key(KEY.ENTER);
+                return WAIT;
+            }
+            if (visible("shell")) { return "换一集之后退回了网格"; }
+            if (!st || !st.shown || st.epId === 733316 || swPos() < 3000 || wxBadge() !== "4K SDR 增强") { return WAIT; }
+            if (!visible("options")) { key(KEY.DOWN); return WAIT; }
+            Nav.focus(document.getElementById("panel-quality"));
+            key(KEY.ENTER);
+            cur = document.querySelector("#playback-choices .opt.current");
+            post("下一集（ep" + st.epId + "）：" + wxBadge() + "，清单 " + wxTiers() + "，选中的是「" + (cur ? cur.textContent : "") + "」");
+            key(KEY.RETURN); key(KEY.RETURN);
+            return cur && cur.textContent === "4K SDR 增强" ? null : "面板里选中的不是它";
+        }, 60000, function () { return "60 秒没在下一集上放起来（" + wxBadge() + "，清单 " + wxTiers() + "）"; }],
+        ["番剧页：选着它的时候被拒一次，换令牌接着放", 1000, function () {
+            var q = wx.sdr, st = window.__stStrongState();
+            if (visible("shell")) { return "被拒一次就退出了"; }
+            if (!q.fake) {
+                if (!(Auth.isLoggedIn() && Auth.accessKey()) || (st && st.strong)) { post("没有 access_key 或者已经是强令牌，不造"); return null; }
+                q.fake = true; q.from = swPos();
+                Player.test.fake403();
+                return WAIT;
+            }
+            if (Player.test.swapInfo().fakeLeft || visible("player-loading") || !st || !st.strong) { return WAIT; }
+            if (swPos() - q.from < 8000) { return WAIT; }
+            post("换上强令牌接着放：" + wxBadge() + "，清单 " + wxTiers());
+            return wxTiers().indexOf(120) < 0 || wxTiers().indexOf(122) < 0 ? null : "两种 4K 都进了清单";
+        }, 60000, function () { return "60 秒没接着放（" + JSON.stringify(Player.test.swapInfo()) + "）"; }],
+        ["番剧页：退出播放，画质回到设置里的", 500, function () {
+            if (!wxBack()) { return "返回键没有回到网格"; }
+            API._selftest.fakeLooks(false);
+            window.__stForgetRefusal();
+            setTimeout(function () { window.__stNoHistory = false; }, 2000);
+            return Settings.qnCap() === Settings.savedQnCap() ? null : "上限还是 qn" + Settings.qnCap();
+        }],
         ["番剧页：退出，回到推荐", 500, function () {
             if (!wx.home) { wx.home = true; wxBack(); window.__stLoadFeed("rcmd"); return WAIT; }
             return count("#feed-grid .card") && !wxCards().length ? null : WAIT;

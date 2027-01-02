@@ -57,7 +57,7 @@ zsh tools/deploy.sh --tokenswap # 只测「播放中 web 令牌被拒 → 换强
 zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，使用真实媒体
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --live      # 只跑 --selftest 里直播那些步（约 3 分钟）
-zsh tools/deploy.sh --pgc       # 只跑 --selftest 里番剧页那些步（海报页、翻页、打开、换集、返回、接着放，约 1 分钟）
+zsh tools/deploy.sh --pgc       # 只跑 --selftest 里番剧页那些步（海报页、翻页、打开、换集、返回、接着放、选「4K SDR 增强」，约 2 分钟）
 zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
@@ -130,7 +130,7 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 - **直播弹幕**（PR #14，11-08 合入）：**默认开**，跟着设置里的「弹幕」档位走；第一帧之后连 WebSocket（匿名，`getConf` 取令牌，zlib 包用 `inflate.js` 解 ——
   不用 pako 之类放在 `vendor/` 的库：更新包只带 `SCRIPTS` 里的 `js/`，靠自动更新升上来的电视没有 `vendor/` 里新加的文件）。直播间里
   **左 / 右 打开「弹幕与画质」面板**（数量含「关」、透明度和字号两个滑块、直播画质；透明度、字号设置页也能改）。日志 `danmaku:` 只数条数、不写内容。→ `docs/功能-弹幕直播画质投屏.md`
-- 无人值守：`--selftest` 派发和遥控器一样的按键走全流程（现在 197 步），最后一行 `SELFTEST 结束，全部通过 / N 步失败`。
+- 无人值守：`--selftest` 派发和遥控器一样的按键走全流程（现在 214 步），最后一行 `SELFTEST 结束，全部通过 / N 步失败`。
   **能靠按键复现的 bug，就给它加一步。** 等网络的步骤返回 `WAIT` 轮询，不写死等待；每次放的视频是推荐流里随手拿的，
   一步失败先看是不是只对那一部片子成立。
 
@@ -315,10 +315,12 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 - **自动连播开着时，分 P、合集、番剧的下一段播完直接放**（issue #25，12-14）：`seriesNext()` 给的下一段不出「即将播放」、不倒计时（`straightOn`），
   倒计时只留给相关推荐；自动连播关着、连播到 100 个上限照旧停在「即将播放」。下一段在这一段**最后 20 秒预取**（`prefetchSeriesNext`，每段一次，要 `Player.steady()` ——
   「剩下的全在缓冲里」也算稳），番剧不预取。`autonext-verify` 卡着；自测测选择界面的那两段用 `__stSeriesChooser` 把分 P 挡回选择界面。→ `docs/界面与交互.md`
-- 面板里那一排下面是「画质 · 字幕 · 自动连播」（PR #11 / #18，11-08 合入，挑过）。**画质只管正在看的这个视频**（这个稿件的每个分 P，换视频、
-  退出就清），不写设置页的 `maxQn`：存在 `Settings.setVideoQnCap()`，因为 player.js 按 `Settings.qnCap()` 建清单；设置页读 `savedQnCap()`。
+- 面板里那一排下面是「画质 · 字幕 · 自动连播」（PR #11 / #18，11-08 合入，挑过）。**画质只管正在看的这个视频**（这个稿件的每个分 P，
+  番剧是这一季的每一集 —— `keepSeasonQn`，1.6.15；换视频、退出就清），不写设置页的 `maxQn`：存在 `Settings.setVideoQnCap()`，因为 player.js 按 `Settings.qnCap()` 建清单；设置页读 `savedQnCap()`。
   换档走 `play(detail, cid, 位置, 暂停着)` 从原处重开（和换集同一条路），不在播放器里原地换轨；选项一档一个结果、按视频实际有的档命名。
   预取记着当时的上限，上限不同就不用（`takePrefetch`）。字幕能开关、选轨、记语言（`Settings.chooseSubtitle`）；返回键先收选项再关面板。
+  **「4K SDR 增强」（qn 122，issue #26）是 4K 的另一种画面，不是更高的一档**：只有番剧的 playurl 认要它的那一位（`fnvalPgc`，131072；**普通稿件带上就答 -400**），
+  默认不用，只能在面板里选；清单里和 120 只放一个（`Mpd.oneLook`），否则 ABR 会在两种画面之间换来换去。免费集对登录的账号也给 4K（《凡人修仙传》第一集），真的 122 在参考机上放过。
   没要：#11 重写的 AVPlay 起播（`PREBUFFER_MODE` 预滚和几个新硬失败出口，只在 Tizen 9 上测过）和 DASH 原地切档。→ `docs/界面与交互.md`
 - 设置里的「直播方向键打开面板」默认关：直播中上下键直接换直播间。打开后，上下键拉出同一块底部面板，播放不中断；
   面板只列当前直播间和同页其他直播间，方向键移动焦点，确认才换直播间。返回关面板，顶行上键也关。
@@ -449,7 +451,7 @@ tools/
                       拆掉的播放器报的 7003 不算；单文件被拒又没 DASH 先要强令牌单文件；冷启动吊着的 HTTP 0 先问通不通；
                       页签的重试链 / 请求、等网络跨过挂起时从醒来重算（心跳在跳的慢失败不算挂起）；卡发布
   subtitle-controls-verify.mjs  面板里的字幕开关、选轨、语言偏好、迟到的响应作废；卡发布
-  video-quality-verify.mjs    面板「画质」：一档一个结果、只管这个视频（到得了 player.js、不动设置页）、换了上限的预取不用、
+  video-quality-verify.mjs    面板「画质」：一档一个结果、只管这个视频（到得了 player.js、不动设置页；番剧管一季）、「4K SDR 增强」、换了上限的预取不用、
                               播放器丢掉的档不列；被丢的档是为什么丢的（面板上限 / 解码器 / Shaka 自己挑掉）记一次；卡发布
   autonext-verify.mjs         自动连播：分 P / 合集 / 番剧直接接着放、推荐照旧倒计时、片尾 20 秒预取、剩下的全在缓冲里算稳；卡发布
   hold-speed-verify.mjs       长按确认 2 倍速：短按、长按、连发、缓冲、播放器打断、覆盖层、播完（走 app.js 的 ended）、连发测量；卡发布

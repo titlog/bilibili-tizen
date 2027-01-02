@@ -3,7 +3,9 @@
  *   - the choices are one per distinct outcome, named by the tier the video gets;
  *   - the pick reaches Settings.qnCap() (player.js builds the manifest under it)
  *     but never the settings page's saved cap, and never another video;
- *   - a prefetch asked under another cap is not used.
+ *   - a prefetch asked under another cap is not used;
+ *   - 「4K SDR 增强」 (#26) stands beside 4K on the episodes that have it, and a
+ *     pick made in a season goes on to its other episodes, and nowhere else.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -17,6 +19,8 @@ assert.equal(app.split(anchor).length, 2, "app.js test hook location changed");
 const hooked = app.replace(anchor, `
     window.__qualityTest = {
         choices: videoQualityChoices,
+        picked: function () { return pickedChoice(videoQualityChoices()); },
+        keepSeasonQn: keepSeasonQn,
         setVideoQn: setVideoQn,
         qnCap: qnCap,
         qnCapFor: qnCapFor,
@@ -93,7 +97,50 @@ unusableNow = [120, 116, 112, 80, 64, 32, 16];
 assert.equal(T.choices().length, 5, "a list emptied by it is ignored (as if unknown)");
 unusableNow = [];
 
-console.log("✓ video quality: choices per outcome, the pick reaches player.js and not the settings page, stale prefetch dropped, dropped tiers not offered");
+/* 「SDR增强」 (#26): beside 4K, which then goes by the web's name for it. */
+const ladder = [122, 120, 112, 80, 64, 32, 16];
+S.set("maxQn", 120);
+T.setPlaying({ detail: { bvid: "ep1", epId: 1, seasonId: 9 }, tiers: ladder });
+assert.equal(names(T.choices()), "120=4K 超高清 122=4K SDR 增强 112=1080P+ 80=1080P 64=720P 32=480P");
+assert.equal(T.picked(), "0");
+T.setPlaying({ detail: { bvid: "ep2", epId: 2, seasonId: 9 }, tiers: ladder.slice(1) });
+assert.equal(names(T.choices()), "120=4K 112=1080P+ 80=1080P 64=720P 32=480P", "no such tier: nothing changes");
+unusableNow = [120];
+T.setPlaying({ detail: { bvid: "ep1", epId: 1, seasonId: 9 }, tiers: ladder });
+assert.ok(!/SDR|4K/.test(names(T.choices())), "a set that cannot play 4K is not offered its other look");
+unusableNow = [122];
+assert.equal(names(T.choices()), "120=4K 112=1080P+ 80=1080P 64=720P 32=480P", "nor one whose player dropped it");
+unusableNow = [];
+/* The pick reaches player.js, and the settings page cannot hold it. */
+T.setVideoQn("ep1", 122, 9);
+assert.equal(S.qnCap(), 122); assert.equal(S.savedQnCap(), 120);
+assert.ok(S.qnSteps().indexOf(122) < 0);
+assert.equal(T.picked(), "122");
+/* The next episode of the season: kept, and asked for. */
+T.keepSeasonQn({ bvid: "ep2", epId: 2, seasonId: 9 });
+T.setPlaying({ detail: { bvid: "ep2", epId: 2, seasonId: 9 }, tiers: ladder.slice(1) });
+assert.equal(T.qnCap(), 122); assert.equal(S.qnCap(), 122);
+assert.equal(T.picked(), "120", "an episode without it: what is lit is what plays");
+T.setPlaying({ detail: { bvid: "ep3", epId: 3, seasonId: 9 }, tiers: ladder });
+T.keepSeasonQn({ bvid: "ep3", epId: 3, seasonId: 9 });
+assert.equal(T.picked(), "122", "and the one after that has it again");
+/* Anything else drops it: another season, an upload, and a pick made on an
+ * upload never goes anywhere. */
+T.keepSeasonQn({ bvid: "ep9", epId: 90, seasonId: 10 });
+assert.equal(S.qnCap(), 120, "another season");
+T.setVideoQn("ep1", 32, 9); T.keepSeasonQn({ bvid: "ep2", epId: 2, seasonId: 9 });
+assert.equal(S.qnCap(), 32, "any pick, not only the new one");
+T.keepSeasonQn({ bvid: "BVa" });
+assert.equal(S.qnCap(), 120, "an upload in between");
+T.setVideoQn("BVa", 32); T.keepSeasonQn({ bvid: "BVb" });
+assert.equal(S.qnCap(), 120, "an upload's pick is that upload's");
+T.setVideoQn("BVa", 32); T.keepSeasonQn({ bvid: "BVa" });
+assert.equal(S.qnCap(), 32, "the same video again (the reopen that applies the pick)");
+T.keepSeasonQn(null);
+assert.equal(S.qnCap(), 120);
+S.set("maxQn", 80);
+
+console.log("✓ video quality: choices per outcome, the pick reaches player.js and not the settings page, stale prefetch dropped, dropped tiers not offered; SDR 增强 beside 4K, a season keeps its pick");
 
 /* ---- player.js: which of Shaka's two Tizen gates dropped the top tier, said once ---- */
 {
@@ -184,5 +231,12 @@ console.log("✓ video quality: choices per outcome, the pick reaches player.js 
   assert.equal(limits.at(-1), "1920x1080", "a live room must keep the old limit");
   c.Player.stop(); c.Player.playDash(dash(), 0); await flush();
   assert.equal(limits.at(-1), "3840x2160", "and the next video gets it again");
+  /* The badge before the first switch — the only one a one-tier manifest ever
+   * gets — names the look the manifest carries (#26). bilibili lists 122 first. */
+  const looks = { video: [rep(122, "avc1.640033", 3840, 2160, 21e6), rep(120, "avc1.640033", 3840, 2160, 20e6), rep(80, "avc1.640032", 1920, 1080, 6e6)] };
+  assert.equal(c.Player.pickDashVideo(looks).id, 120);
+  c.Settings.setVideoQnCap(122);
+  assert.equal(c.Player.pickDashVideo(looks).id, 122);
+  c.Settings.setVideoQnCap(0);
   console.log("✓ 4K on old Tizen: the dropped tier and what dropped it (the panel limit with the probe's steps, the decoder, Shaka's own choice), said once; a kept 4K clears it");
 }

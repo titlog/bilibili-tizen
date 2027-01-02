@@ -2211,19 +2211,22 @@ var Player = (function () {
         }
         var cur = [].concat(lastDash.dash.video || [], lastDash.dash.audio || []);
         var covered = 0, total = 0, inUse = 0, inUseCovered = 0;
+        /* What this manifest can ask for: its family's tiers up to the cap
+         * (and av01 only to 1080P, 4K in one look, as Mpd.build has it), minus
+         * the files it dropped, and the audio. Counting tiers it never listed
+         * made a cap of 720P read as partial on every refusal (review, 10-20). */
+        var cap = lastDash.capId || Settings.qnCap();
+        var asked = Mpd.oneLook(cur.filter(function (r) {
+            return r.segments && !badFiles[fileTokenOf((r.urls && r.urls[0]) || r.baseUrl)] &&
+                   String(r.codecs || "").split(".")[0] === lastDash.family &&
+                   !(r.id > cap) && !(lastDash.family === "av01" && r.id > 80);
+        }), cap);
         for (var k = 0; k < cur.length; k++) {
             if (!cur[k].segments) { continue; }
             total++;
-            /* What this manifest can ask for: its family's tiers up to the cap
-             * (and av01 only to 1080P, as Mpd.build has it), minus the files it
-             * dropped, and the audio. Counting tiers it never listed made a cap
-             * of 720P read as partial on every refusal (review, 10-20). */
             var curUrl = (cur[k].urls && cur[k].urls[0]) || cur[k].baseUrl;
             var isAudio = (lastDash.dash.audio || []).indexOf(cur[k]) >= 0;
-            var cap = lastDash.capId || Settings.qnCap();
-            var used = !badFiles[fileTokenOf(curUrl)] && (isAudio ||
-                       (String(cur[k].codecs || "").split(".")[0] === lastDash.family &&
-                        !(cur[k].id > cap) && !(lastDash.family === "av01" && cur[k].id > 80)));
+            var used = isAudio ? !badFiles[fileTokenOf(curUrl)] : asked.indexOf(cur[k]) >= 0;
             if (used) { inUse++; }
             var cu = cur[k].urls || [cur[k].baseUrl];
             for (var m = 0; m < cu.length; m++) {
@@ -3602,9 +3605,13 @@ var Player = (function () {
     /* The single source of truth for which video representation is played, so
      * the quality badge cannot name a different one. */
     function pickDashVideo(dash) {
-        return (dash.video || []).filter(function (s) {
+        /* Of 4K's two looks, the one the manifest will carry (Mpd.oneLook):
+         * an episode lists 「SDR增强」 first, and 4K in its ordinary look would
+         * have worn its name. */
+        var list = Mpd.oneLook(dash.video || [], Settings.qnCap());
+        return list.filter(function (s) {
             return s.codecs && s.codecs.indexOf("avc1") === 0;
-        })[0] || (dash.video || [])[0];
+        })[0] || list[0];
     }
 
     return {

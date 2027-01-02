@@ -122,6 +122,32 @@ eq("backup mirrors become extra BaseURLs", multi.length, 2);
 eq("BaseURL order follows urls order", multi[0], AMPY);
 eq("the rotated-to mirror stays second", multi[1], "http://backup.example/a.m4s?x=1&y=2");
 
+/* 「SDR增强」 (qn 122) and 4K (120) are two looks of one tier (#26): exactly one
+ * is in a manifest. Boxes as bilibili ships them — 122 in hvc1, 120 more often
+ * than not in hev1. */
+{
+  const had = sandbox.MediaSource;
+  sandbox.MediaSource = { isTypeSupported: () => true };
+  const rep = (id, codecs, bandwidth) => ({ id, codecs, bandwidth, width: id >= 120 ? 3840 : 1920, height: id >= 120 ? 2160 : 1080,
+    urls: [AMPY], segments: { init: "0-900", index: "901-1200" } });
+  const avc = [rep(122, "avc1.640033", 21e6), rep(120, "avc1.640033", 20e6), rep(80, "avc1.640032", 5e6)];
+  const ids = (video, cap, prefer) => {
+    const out = Mpd.build({ duration: 9, audio: dash.audio, video }, cap, prefer);
+    return Mpd.chosen() + " " + [...out.matchAll(/<Representation id="(\d+)"[^>]* width=/g)].map((m) => m[1]).join(",");
+  };
+  const oneBox = [...avc, rep(122, "hvc1.1.6.L153.90", 9e6), rep(120, "hvc1.1.6.L153.90", 8e6), rep(80, "hvc1.1.6.L150.90", 2e6)];
+  eq("4K by default: the ordinary look", ids(oneBox, 120), "hvc1 120,80");
+  eq("picked: the other one, not both", ids(oneBox, 122), "hvc1 122,80");
+  eq("the same on H.264", ids(oneBox, 122, "avc1"), "avc1 122,80");
+  const twoBoxes = [...avc, rep(122, "hvc1.1.6.L153.90", 9e6), rep(120, "hev1.1.6.L153.90", 8e6), rep(80, "hev1.1.6.L150.90", 2e6)];
+  eq("two boxes, by default", ids(twoBoxes, 120), "hev1 120,80");
+  eq("two boxes, picked: the box that has it", ids(twoBoxes, 122), "hvc1 122");
+  eq("an episode without it, in a season where it was picked", ids(oneBox.filter((r) => r.id !== 122), 122), "hvc1 120,80");
+  eq("stepping down from it lands on plain 4K", ids(twoBoxes, 120), "hev1 120,80");
+  eq("oneLook without a cap", Mpd.oneLook(oneBox, 0).some((r) => r.id === 122), false);
+  if (had) { sandbox.MediaSource = had; } else { delete sandbox.MediaSource; }
+}
+
 /* Refusals: an empty string is a manifest the player will never be handed. */
 eq("no video means no manifest", Mpd.build({ duration: 10, video: [], audio: dash.audio }, 80), "");
 eq("no audio means no manifest", Mpd.build({ duration: 10, video: dash.video, audio: [] }, 80), "");

@@ -198,7 +198,7 @@ the row below and likes too; holding OK on a card still works); and a
 suit how big the TV is and how far the sofa). These come from
 [PR #2](https://github.com/titlog/bilibili-tizen/pull/2).
 
-The playback panel also has a row of **quality · subtitles · autoplay**: quality applies to the video you are watching only (it carries on from where it was and leaves the quality cap in settings alone); subtitles can be switched on or off and a track picked, and the language you pick is remembered (human subtitles first within a language); autoplay is one press. Back collapses the choices first, then closes the panel. This row comes from PRs #11 and #18.
+The playback panel also has a row of **quality · subtitles · autoplay**: quality applies to the video you are watching only, or to every episode of the season for a series (it carries on from where it was and leaves the quality cap in settings alone), and is where 4K's "SDR 增强" (SDR enhanced) is picked on the series that have it; subtitles can be switched on or off and a track picked, and the language you pick is remembered (human subtitles first within a language); autoplay is one press. Back collapses the choices first, then closes the panel. This row comes from PRs #11 and #18.
 
 **Does not**:
 - **Casting from the phone.** A cast receiver has to listen on a network port,

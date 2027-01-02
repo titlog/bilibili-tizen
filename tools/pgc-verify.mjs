@@ -66,8 +66,17 @@ assert.equal(PGC.redirect(""), null);
 response({ is_preview: 1, type: "MP4", durls: [{ durl: [] }] }, true);
 API.playurlDash("BV1", 1, 127, assert.fail, (why) => assert.equal(why, "会员专享"), 2);
 assert.match(requested, /\/pgc\/player\/web\/playurl\?ep_id=2&cid=1/);
-/* The same fnval as an ordinary upload at this qn (DASH + AV1 + 4K). */
-assert.match(requested, /[?&]fnval=2192&/);
+/* An ordinary upload's fnval at this qn (DASH + AV1 + 4K), and the bit that
+ * lists 「SDR增强」 (#26). Only for an episode, and only when 4K is asked for:
+ * the uploads' endpoint answers that bit -400, which is every video. */
+const SDR_PLUS = 131072;
+assert.match(requested, new RegExp("[?&]fnval=" + (2192 + SDR_PLUS) + "&"));
+API.playurlDash("BV1", 1, 122, () => {}, () => {}, 2);
+assert.match(requested, new RegExp("[?&]qn=122&fnval=" + (2192 + SDR_PLUS) + "&"), "picked in the panel");
+API.playurlDash("BV1", 1, 112, () => {}, () => {}, 2);
+assert.match(requested, /[?&]fnval=2064&/, "a cap under 4K asks for neither look of it");
+API.playurlDash("BV1", 1, 120, () => {}, () => {});
+assert.match(requested, /\/x\/player\/playurl\?.*[?&]fnval=2192&/, "an upload must never carry the bit");
 ctx.Auth = { isLoggedIn: () => true, accessKey: () => "fixture-key", signTv: () => "access_key=fixture-key",
   cookieHeader: () => "", jarIsOurs: () => false };
 API.playurlDash("BV1", 1, 127, assert.fail, (why) => assert.equal(why, "会员专享"), 2);
@@ -108,6 +117,9 @@ let strong = null;
 API.playurlPgcStrong(2, 1, 80, (d) => { strong = d; }, assert.fail);
 assert.match(requested, /^https:\/\/api\.bilibili\.com\/pgc\/player\/api\/playurl\?/);
 assert.match(requested, /[?&]ep_id=2&/); assert.match(requested, /[?&]platform=android&/);
+assert.match(requested, /[?&]fnval=2064&/);
+API.playurlPgcStrong(2, 1, 122, () => {}, assert.fail);
+assert.match(requested, new RegExp("[?&]fnval=" + (2192 + SDR_PLUS) + "&"), "the strong token is asked for the same tiers");
 /* The key inside the signed params, once — withSession() would append a second, unsigned one. */
 assert.equal((requested.match(/access_key=/g) || []).length, 1);
 assert.ok(strong, "the strong manifest came back");

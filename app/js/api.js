@@ -703,6 +703,41 @@ var API = (function () {
      * house has 大会员); it is sent because the reference client sends it. */
     function fnvalFor(qn) { return 2064 | (qn >= 120 ? 128 : 0); }
 
+    /* An episode's: one bit more, for 「SDR增强」 (qn 122), 4K in its other look
+     * (2027-01-02, issue #26). Measured that day, anonymous, on thirteen
+     * free 国创 episodes: with 131072 nine of them list 122 above 120, and the
+     * files the answer carries are the same ones as without it. 4048, every bit
+     * the web player's own code sets, does not bring it; the web page is
+     * served 143312. Episodes only — the uploads' /x/player/playurl
+     * answers this bit -400, for every video. */
+    function fnvalPgc(qn) { return fnvalFor(qn) | (qn >= 120 ? 131072 : 0); }
+
+    /* selftest: nobody in this house has 大会员, and only some free episodes
+     * come with their 4K files. Whichever of 120 and 122 an answer lacks is
+     * made up from the best file of each family — enough to walk the panel and
+     * the player through the choice. What it does carry is left alone. */
+    var fakeLooks = false;
+    function withFakeLooks(dash) {
+        if (!fakeLooks || !dash || !dash.video) { return; }
+        var best = {}, real = {}, k, i, copy, src, key;
+        for (i = 0; i < dash.video.length; i++) {
+            k = String(dash.video[i].codecs || "").split(".")[0];
+            real[dash.video[i].id] = true;
+            if (!best[k] || dash.video[i].id > best[k].id) { best[k] = dash.video[i]; }
+        }
+        for (k in best) {
+            src = best[k];
+            for (i = 0; i < 2; i++) {
+                if (real[i ? 122 : 120]) { continue; }
+                copy = {};
+                for (key in src) { copy[key] = src[key]; }
+                copy.id = i ? 122 : 120;
+                copy.bandwidth = Math.round(src.bandwidth * 1.05);
+                dash.video.push(copy);
+            }
+        }
+    }
+
     /* Where the init segment and the segment index live inside the file, kept
      * as the "0-916" strings the API states them in — that is the form a DASH
      * manifest wants, and Shaka reads the index itself. bilibili gives both
@@ -804,6 +839,7 @@ var API = (function () {
             viewGate2: function (on) { viewGate2 = !!on; if (!on) { viewAppUntil = 0; } },
             viewNoCid: function (on) { viewNoCid = !!on; },
             dynamic101: function (on) { dynamic101 = !!on; },
+            fakeLooks: function (on) { fakeLooks = !!on; },
             /* Set with a count, read with none: what is left of it. */
             playurlDown: function (n) { if (arguments.length) { playurlDown = n; } return playurlDown; }
         },
@@ -2044,7 +2080,7 @@ var API = (function () {
              * Only the AV1 bit is added; HDR/DoVi/8K stay unrequested. */
             var url = BASE + (epId ? "/pgc/player/web/playurl?ep_id=" + encodeURIComponent(epId) :
                               "/x/player/playurl?bvid=" + bvid) + "&cid=" + cid +
-                      "&qn=" + (qn || 64) + "&fnval=" + fnvalFor(qn) + "&fnver=0&fourk=1";
+                      "&qn=" + (qn || 64) + "&fnval=" + (epId ? fnvalPgc(qn) : fnvalFor(qn)) + "&fnver=0&fourk=1";
             getJson(url, function (d) {
                 if (epId && PGC.preview(d)) { onFail("会员专享"); return; }
                 if (!d.dash) { onFail("no dash streams"); return; }
@@ -2056,6 +2092,7 @@ var API = (function () {
                  * every lower tier untried — 11-21 and 11-25, two sets, 4K hev1
                  * refused, 「视频流被拒绝」 in two seconds. */
                 if (epId && !strongSignable()) { d.dash.noStrong = true; }
+                if (epId) { withFakeLooks(d.dash); }
                 onOk(shapeDash(d));
             }, onFail);
         },
@@ -2089,13 +2126,14 @@ var API = (function () {
                                      retried: 0, active: 0, starts: [], oldest: 0 };
             var url = BASE + "/pgc/player/api/playurl?" +
                 Auth.signTv({ access_key: Auth.accessKey(), ep_id: epId, cid: cid,
-                              qn: qn || 80, fnval: fnvalFor(qn), fnver: 0, fourk: 1,
+                              qn: qn || 80, fnval: fnvalPgc(qn), fnver: 0, fourk: 1,
                               platform: "android", mobi_app: "android", build: 7280300 });
             getJson(url, function (d) {
                 var took = new Date().getTime() - t0;
                 st.app = took + "ms";
                 if (PGC.preview(d)) { onFail("会员专享"); return; }
                 if (!d.dash) { onFail("番剧 app 端点无 dash"); return; }
+                withFakeLooks(d.dash);
                 var dash = shapeDash(d);
                 var vAll = (dash.video || []).length, aAll = (dash.audio || []).length;
                 dash.video = (dash.video || []).filter(function (r) { return r.segments; });
