@@ -250,6 +250,60 @@ var Player = (function () {
         watchdogAt = 0;
     }
 
+    /* ---------------- a seek the television drops (2027-01-02) ----------------
+     * A seek made while the one before it is landing — its data is in, the
+     * decoder is running up to the frame — is lost: `seeking` stays true,
+     * readyState 1, everything in the buffer, and nothing moves until the
+     * watchdog's fifteen seconds, which only start once the buffer has stopped
+     * growing. On the reference set (Tizen 9) at 4K a second seek 1.5 s after
+     * the first hung six times in seven; at 1080P, where landing is quick,
+     * none in eight. Shaka's own step over the gap at the start counts as the
+     * first of the two: a seek within 0.3 s of the picture hung twelve times in
+     * twenty, and after 0.8 s never in eleven. ffmpeg's files never showed it,
+     * only bilibili's own. Asked again in place, it lands within two seconds.
+     *
+     * So: a seek made while another is landing waits for `seeked` (the two
+     * then took 2.0–2.5 s, eight times in eight), and one that is dead all the
+     * same is made again. Not when the first has no data yet: going elsewhere
+     * then is safe, and is what the viewer wants at once. */
+    var SEEK_LAND_MS = 2500, SEEK_DEAD_MS = 3000;
+    var seekNext = -1, seekNextTimer = null;        /* seconds: the one that waits */
+    var seekDeadSince = 0, seekDeadPos = -1, seekAgains = 0;
+    function seekElement(sec) {
+        var v = el("html5-video");
+        if (seekNext >= 0) { seekNext = sec; return; }      /* the newest wins */
+        if (!v.seeking || v.readyState > 2 || bufferedAhead(v) < 0.5) { v.currentTime = sec; return; }
+        seekNext = sec;
+        log("上一次跳转正在落地，这一次（→ " + sec.toFixed(1) + "s）等它落完");
+        seekNextTimer = setTimeout(function () { seekNow("等了 " + SEEK_LAND_MS / 1000 + " 秒没落完"); }, SEEK_LAND_MS);
+    }
+    function seekNow(how) {
+        var to = seekNext;
+        dropNextSeek();
+        if (to < 0 || mode !== "mse") { return; }
+        log("跳到 " + to.toFixed(1) + "s（" + how + "）");
+        if (loadPending) { pendingSeekMs = to * 1000; return; }
+        el("html5-video").currentTime = to;
+    }
+    function dropNextSeek() {
+        if (seekNextTimer) { clearTimeout(seekNextTimer); seekNextTimer = null; }
+        seekNext = -1;
+    }
+    /* From the heartbeat. Two goes, then it is the ladder's. */
+    function deadSeek(v, at, now) {
+        if (!v.seeking) { seekDeadSince = 0; seekAgains = 0; return false; }
+        if (seekNext >= 0 || v.readyState > 1 || bufferedAhead(v) < 3) { seekDeadSince = 0; return false; }
+        if (!seekDeadSince || Math.abs(at - seekDeadPos) > 0.2) { seekDeadSince = now; seekDeadPos = at; return false; }
+        if (now - seekDeadSince < SEEK_DEAD_MS || seekAgains >= 2) { return false; }
+        seekAgains++;
+        log("跳到 " + at.toFixed(1) + "s 之后数据都到了（前方 " + bufferedAhead(v).toFixed(1) + "s）、画面 " +
+            Math.round((now - seekDeadSince) / 1000) + " 秒没动，原地再跳一次（第 " + seekAgains + " 次）");
+        seekDeadSince = now;
+        seekDeadPos = at + 0.05;
+        v.currentTime = seekDeadPos;
+        return true;
+    }
+
     function watchdogTick() {
         var now = new Date().getTime();
         if (mode !== "mse" || userPaused) { watchdogAt = now; return; }
@@ -260,6 +314,7 @@ var Player = (function () {
         var at = v.currentTime || 0;
         var end = at + bufferedAhead(v);   /* the buffered edge ahead of the playhead */
         var moved = false;
+        if (deadSeek(v, at, now)) { watchdogAt = now; return; }
         if (at > watchdogPos + 0.3) { watchdogPos = at; moved = true; pictureMoved(); uhdTick(); }
         if (end > watchdogSeen + 0.3) { watchdogSeen = end; moved = true; }
         if (moved) { watchdogAt = now; return; }
@@ -825,6 +880,9 @@ var Player = (function () {
              * point on the way. A zero on a session that started elsewhere is
              * noise, not a position. */
             if (!v.currentTime && lastDash && lastDash.startMs > 1000) { return; }
+            /* Where the seek before landed, on the way to where the viewer
+             * asked to be: the bar is already there. */
+            if (seekNext >= 0) { return; }
             lastTime = v.currentTime * 1000;
             haveTime = true;   /* past the filter above, so this zero is a real one */
             /* Kept separate from `lastTime`, which seekBy/seekTo also write —
@@ -873,6 +931,9 @@ var Player = (function () {
 
         /* Fires after currentTime has already moved, so `lastTickSec` is still
          * the position it moved away from. */
+        v.addEventListener("seeked", function () {
+            if (seekNext >= 0) { seekNow("上一次落完了"); }
+        });
         v.addEventListener("seeking", function () {
             if (mode !== "mse") { return; }
             /* Matched by time OR by target. Time alone mislabelled at least one
@@ -1044,6 +1105,9 @@ var Player = (function () {
         avGeneration++;
         loadPending = false;
         pendingSeekMs = -1;
+        dropNextSeek();
+        seekDeadSince = 0;
+        seekAgains = 0;
         listIgnored = 0;
 
         /* Only when AVPlay was actually used. `obj` is created by
@@ -3952,7 +4016,7 @@ var Player = (function () {
             noteAppSeek(target);
             if (mode === "avplay") { try { webapis.avplay.seekTo(target); } catch (e) {} }
             else if (mode === "mse" && loadPending) { pendingSeekMs = target; }
-            else if (mode === "mse") { el("html5-video").currentTime = target / 1000; }
+            else if (mode === "mse") { seekElement(target / 1000); }
             lastTime = target;
             haveTime = true;
             emit("time", { position: target, duration: duration });
@@ -3964,7 +4028,7 @@ var Player = (function () {
             noteAppSeek(target);
             if (mode === "avplay") { try { webapis.avplay.seekTo(target); } catch (e) {} }
             else if (mode === "mse" && loadPending) { pendingSeekMs = target; }
-            else if (mode === "mse") { el("html5-video").currentTime = target / 1000; }
+            else if (mode === "mse") { seekElement(target / 1000); }
             lastTime = target;
             haveTime = true;
             emit("time", { position: target, duration: duration });

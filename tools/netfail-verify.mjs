@@ -25,6 +25,10 @@
  *     buffer over two files or tiers (across videos) → 「电视的解码器没反应了」;
  *     one bad file, a hung link or ten seconds of picture do not get there.
  *
+ *   - a seek the television drops (2027-01-02, seen on our own set at 4K): one
+ *     made while the last is landing waits for it; one that is dead with its
+ *     data in is made again, twice, then it is the ladder's.
+ *
  * Real settings.js, mpd.js and player.js with a fake Shaka, a fake clock and a
  * fake API.reachable; app.js's real handlers with the rest stubbed.
  *
@@ -775,6 +779,55 @@ function app() {
   for (let i = 0; i < 60; i++) { h.hiccup(1001, "index.m3u8", 403); await h.advance(110); }
   assert.deepEqual(h.errors(), []);
   check("live: a playlist refused for three seconds is a failure (new address), an answer in between / no answer / a segment / a pause is not; the same error is written three times and counted");
+}
+
+/* ---- a seek the television drops ---- */
+{
+  /* `currentTime` set by hand here is the element's; count what player.js sets */
+  const seekable = async () => {
+    const h = player(); await h.start();
+    const sets = []; let t = 30;
+    Object.defineProperty(h.v, "currentTime", { get: () => t, set: (x) => { sets.push(Math.round(x * 100) / 100); t = x; }, configurable: true });
+    h.sets = sets; h.at = (x) => { t = x; };
+    h.buffer = (a, b) => { h.v.buffered = { length: 1, start: () => a, end: () => b }; };
+    h.state = (seeking, rs) => { h.v.seeking = seeking; h.v.readyState = rs; };
+    h.state(false, 4); h.buffer(0, 60);
+    return h;
+  };
+  let h = await seekable();
+  h.c.Player.seekTo(300000); assert.deepEqual(h.sets, [300], "nothing under way: at once");
+  h.state(true, 1); h.buffer(0, 60);
+  h.c.Player.seekTo(500000); assert.deepEqual(h.sets, [300, 500], "the one under way has no data yet: at once");
+  h.buffer(498, 505);
+  h.c.Player.seekTo(600000); h.c.Player.seekTo(610000);
+  assert.deepEqual(h.sets, [300, 500], "landing: held");
+  assert.equal(h.c.Player.position(), 610000, "the bar is where the viewer asked to be");
+  h.at(500.1); h.v.fire("timeupdate");
+  assert.equal(h.c.Player.position(), 610000, "and does not jump back while the first lands");
+  h.state(false, 4); h.v.fire("seeked");
+  assert.deepEqual(h.sets, [300, 500, 610], "landed: on to the newest, once");
+  await h.advance(5000); assert.deepEqual(h.sets, [300, 500, 610]);
+  h.state(true, 1); h.buffer(609, 620); h.c.Player.seekTo(700000); await h.advance(2400);
+  assert.equal(h.sets.length, 3); await h.advance(200);
+  assert.deepEqual(h.sets.slice(3), [700], "the first never lands: two and a half seconds, then on");
+  h.buffer(698, 710); h.c.Player.seekTo(800000); h.c.Player.stop(); await h.advance(5000);
+  assert.deepEqual(h.sets.filter((x) => x === 800), [], "stopped meanwhile: dropped");
+  check("a seek while the last one is landing waits for it (the newest wins, the bar stays put); no data yet: at once; 2.5 s at most; gone on stop");
+
+  h = await seekable();
+  h.c.Player.seekTo(300000); h.state(true, 1); h.buffer(298, 299);
+  await h.advance(8000); assert.deepEqual(h.sets, [300], "no data: not this");
+  h.buffer(298, 320); await h.advance(3000); assert.deepEqual(h.sets, [300], "a slow landing is left alone");
+  await h.advance(2000); assert.deepEqual(h.sets, [300, 300.05], "data in and dead for three seconds: again in place");
+  assert.ok(h.saw(/数据都到了（前方 20\.0s）、画面 3 秒没动，原地再跳一次（第 1 次）/), h.logs.at(-1));
+  assert.equal(h.sh.loads.length, 1, "nothing rebuilt");
+  await h.advance(4000); assert.equal(h.sets.length, 3, "a second go");
+  await h.advance(30000); assert.equal(h.sets.filter((x) => x >= 300 && x < 301).length, 3, "and no third");
+  assert.ok(h.sh.loads.length > 1, "then it is the watchdog's");
+  h = await seekable();
+  h.c.Player.seekTo(300000); h.state(true, 1); h.buffer(298, 320); h.c.Player.pause(); await h.advance(20000);
+  assert.deepEqual(h.sets, [300], "paused: left alone");
+  check("a dead seek with its data in is made again in place, twice, before the ladder");
 }
 
 console.log(`net-failure: all ${checks} checks passed`);

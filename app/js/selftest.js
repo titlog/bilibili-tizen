@@ -3767,8 +3767,67 @@ var SelfTest = (function () {
             return Player.test.heldNow().n ? "退出之后内存没放掉" : null;
         }]];
 
+    /* --seek (2027-01-02): a second seek while the first is landing, and a seek
+     * the moment the picture is there, on a free 4K episode — the television
+     * used to drop them (player.js 「a seek the television drops」). Timed from
+     * when the data for the last seek is in, so a cold file is not held
+     * against it, and it may not take a rebuild. */
+    function skOpen(o) {
+        var st = window.__stStrongState();
+        if (!o.on) {
+            o.on = true;
+            window.__stNoHistory = true;
+            wxBack();
+            window.__stOpenCard({ epId: 733316, seasonId: 28747, title: "", pic: "" });
+            return null;
+        }
+        return st && st.epId === 733316 ? document.getElementById("html5-video") : null;
+    }
+    function skAhead(v) {
+        for (var i = 0; i < v.buffered.length; i++) {
+            if (v.currentTime >= v.buffered.start(i) - 0.1 && v.currentTime <= v.buffered.end(i)) { return v.buffered.end(i) - v.currentTime; }
+        }
+        return 0;
+    }
+    function skLanded(o, v, limit, what) {
+        var now = new Date().getTime();
+        if (!o.data && Math.abs(v.currentTime - 604) < 5 && skAhead(v) >= 3) { o.data = now; }
+        if (v.seeking || v.currentTime < 604.5 || v.currentTime > 700) { return WAIT; }
+        var ms = now - (o.data || now);
+        post(what + "：按下到走起来 " + (now - o.at) + "ms，数据到了之后 " + ms + "ms，" + Player.nowQn() + " 档");
+        return ms <= limit ? null : "数据到了之后 " + ms + "ms 才走起来";
+    }
+    var seekSteps = [];
+    [1, 2, 3].forEach(function (n) {
+        var a = {}, b = {};
+        seekSteps.push(["4K 第一次跳正在落地时又跳，到得了 " + n, 20, function () {
+            var v = skOpen(a);
+            if (!v) { return WAIT; }
+            if (visible("shell")) { return a.up ? "退回了网格" : WAIT; }
+            a.up = true;
+            if (a.at) { return skLanded(a, v, 4000, "落地途中又跳"); }
+            if (a.first) {
+                if (!v.seeking) { a.first = 0; return WAIT; }      /* landed between two looks: once more */
+                if (Math.abs(v.currentTime - a.to) < 5 && skAhead(v) >= 0.5) { a.at = new Date().getTime(); Player.seekTo(604000); }
+                return WAIT;
+            }
+            if (v.currentTime > 5 && v.readyState >= 3 && !v.seeking) { a.to = a.to === 300 ? 400 : 300; a.first = 1; Player.seekTo(a.to * 1000); }
+            return WAIT;
+        }, 60000, "60 秒没跳到"], ["4K 画面刚出来就跳，到得了 " + n, 20, function () {
+            var v = skOpen(b);
+            if (!v) { return WAIT; }
+            if (visible("shell")) { return b.up ? "退回了网格" : WAIT; }
+            b.up = true;
+            if (b.at) { return skLanded(b, v, 8000, "画面刚出来就跳"); }
+            if (v.currentTime > 0.05 && v.currentTime < 3 && v.readyState >= 3 && !v.seeking) { b.at = new Date().getTime(); Player.seekTo(604000); }
+            return WAIT;
+        }, 60000, "60 秒没跳到"]);
+    });
+    seekSteps.push(["退出", 500, function () { return wxBack() ? null : "返回键没有回到网格"; }]);
+
     function run() {
         var i = 0, failures = 0;
+        if (SELFTEST === "seek") { steps = seekSteps; }
         if (SELFTEST === "nextep") { steps = nextEpSteps; }
         if (SELFTEST === "live") { steps = steps.filter(function (s) { return /^直播/.test(s[0]); }); }
         if (SELFTEST === "pgc") { steps = steps.filter(function (s) { return /^番剧页/.test(s[0]); }); }

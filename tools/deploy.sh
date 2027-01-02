@@ -44,6 +44,9 @@ SELFTEST=false
 # --nextep: an episode ends and the next one starts, with its opening preloaded
 # and without (2027-01-02, issue #26), about a minute.
 [ "$1" = "--nextep" ] && SELFTEST='"nextep"'
+# --seek: two seeks in a row and a seek the moment the picture is there, in 4K
+# (2027-01-02), about a minute.
+[ "$1" = "--seek" ] && SELFTEST='"seek"'
 # BILI_UPDATE_MANIFEST=http://<this machine>:<port>/manifest.json: where this
 # development build looks for updates (update.js honours it only when REPORT_TO
 # is set) — to test self-update on the set. Reset on exit like the rest.

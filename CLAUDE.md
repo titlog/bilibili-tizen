@@ -59,6 +59,7 @@ zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --live      # 只跑 --selftest 里直播那些步（约 3 分钟）
 zsh tools/deploy.sh --pgc       # 只跑 --selftest 里番剧页那些步（海报页、翻页、打开、换集、返回、接着放、选「4K SDR 增强」，约 2 分钟）
 zsh tools/deploy.sh --nextep    # 番剧播完自己接下一集，开头预载了 / 没预载各一次（约 1 分钟）
+zsh tools/deploy.sh --seek      # 4K 连着拖两次、画面刚出来就拖，各三次（约 1 分钟）
 zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
@@ -246,6 +247,9 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 - 两种卡顿要分开：通道空着（我们自己不要字节了 → 立刻重建）和请求吊着没回（连接或 CDN → 才轮到退避）。
   **看门狗见请求吊着没回（有在飞的、10 秒没回来一个）照走重载阶梯，但不剔文件**；这样卡了两次以上、阶梯用尽，屏幕说「网络一直不顺」而不是渐进式的 403
   （12-01：一台网络断流的电视被剔了四份好文件、退出说「临时限流」）。→ `docs/播放与CDN.md`「请求吊着没回」
+- **上一次跳转正在落地时再跳，电视会把后一次丢掉**（1.6.17，Tizen 9、4K：隔 1.5 秒连拖两次 7 次卡 6 次，1080P 8 次没有；`seeking` 一直是 true、`readyState` 1、数据全在）：
+  跳转一律走 `seekElement()` —— 前一次的数据已经到了就等它的 `seeked`（最多 2.5 秒）再跳；还是死在那里的，心跳见数据到了 3 秒没动就原地再跳一次（`deadSeek`，最多两次），再轮到重载阶梯。
+  Shaka 开头跨空档（0 → 2.1 秒）也算「前一次」。→ `docs/播放与CDN.md`「连着拖两次」。`netfail-verify` 卡着，电视上 `--seek`。
 - **解码器没反应不是 403**（12-29，C7GX、ZFWJ）：数据在缓冲区里、画面不走（或 3015 / 3016、元素出错）攒到三次、跨两份不同的文件或档位（换了视频也算，
   画面走 10 秒清掉）→ `Player.decoderDead()`，退出时说「电视的解码器没反应了……退出 App 重新打开；还不行就把电视关机再打开」。→ `docs/播放与CDN.md`「解码器没反应」
 - **Shaka 自己放弃的没有回答的请求（1002 / 1003，没有状态码）不是被拒**（12-09，`netRescue`）：先问 B 站接口（`API.reachable`）。不答 = 电视断网 →
@@ -453,7 +457,8 @@ tools/
   live-errors-verify.mjs      直播出错：选的档解不了回到放过的档、prepare failed 算起不来、没出过画面不说「断了」、av1/hevc 的 4032 换编码还走 MSE；写操作 -352 不算出事；卡发布
   netfail-verify.mjs  没有回答的请求：断网等网络、在线走吊着的阶梯、403 照旧；铸强令牌吊着且断网不再铸；视频文件比时长短；app.js 那几个最终出口；
                       拆掉的播放器报的 7003 不算；单文件被拒又没 DASH 先要强令牌单文件；冷启动吊着的 HTTP 0 先问通不通；
-                      页签的重试链 / 请求、等网络跨过挂起时从醒来重算（心跳在跳的慢失败不算挂起）；卡发布
+                      页签的重试链 / 请求、等网络跨过挂起时从醒来重算（心跳在跳的慢失败不算挂起）；
+                      落地途中的第二次跳转等前一次、数据到了没动就原地再跳；卡发布
   subtitle-controls-verify.mjs  面板里的字幕开关、选轨、语言偏好、迟到的响应作废；卡发布
   video-quality-verify.mjs    面板「画质」：一档一个结果、只管这个视频（到得了 player.js、不动设置页；番剧管一季）、「4K SDR 增强」、换了上限的预取不用、
                               播放器丢掉的档不列；被丢的档是为什么丢的（面板上限 / 解码器 / Shaka 自己挑掉）记一次；卡发布
