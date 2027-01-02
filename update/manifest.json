@@ -1,4 +1,4 @@
 {
- "manifest": "{\"version\":\"1.6.15\",\"shell\":1,\"sha256\":\"fe9c45f47c127eadf9415ff570cbebfe2513457abfb8a2eb5552bbae7e573808\",\"size\":1466010,\"date\":\"2027-01-02T06:41:34.599Z\",\"urls\":[\"https://diag.titdev.nl/v1/update/bilibili-tizen/bundle-1.6.15.json\",\"https://cdn.jsdelivr.net/gh/titlog/bilibili-tizen@v1.6.15/update/bundle-1.6.15.json\",\"https://raw.githubusercontent.com/titlog/bilibili-tizen/v1.6.15/update/bundle-1.6.15.json\"]}",
- "sig": "Qt3ZbvofoL5t7VjZEFvsA4fjCcJ4WkVbVuZk3d9gHqRmnJP5xkkjDQ1Ljp6zvTy1VptYG8ZbYZ89ISL0awTUlA=="
+ "manifest": "{\"version\":\"1.6.16\",\"shell\":1,\"sha256\":\"af7f94868be3bcd42184a37342cf35bfe1500b45426dd18bc90ecc3cf6a86863\",\"size\":1489171,\"date\":\"2027-01-02T07:48:59.264Z\",\"urls\":[\"https://diag.titdev.nl/v1/update/bilibili-tizen/bundle-1.6.16.json\",\"https://cdn.jsdelivr.net/gh/titlog/bilibili-tizen@v1.6.16/update/bundle-1.6.16.json\",\"https://raw.githubusercontent.com/titlog/bilibili-tizen/v1.6.16/update/bundle-1.6.16.json\"]}",
+ "sig": "0nJdIkfwUVqMFuNgEBlZpcfR18wtCA4dRjgNnB79oVDWq66kJL67uKrA55gf9YkOWGCJQ0yiRGmvjgYWL0eWQg=="
 }
