@@ -250,13 +250,20 @@ var Mpd = (function () {
         family: family,
         oneLook: oneLook,
 
-        peek: function (dash, maxId) {
+        /* `near`: the tier playing now. The next episode of a series opens on
+         * the same one, or the best under it, rather than on the top — the
+         * player carries its idea of the link from one video to the next. */
+        peek: function (dash, maxId, near) {
             if (!dash) { return { video: null, audio: null }; }
             var keep = chosen;
             var videos = chooseVideos(dash.video, maxId).sort(function (a, b) {
                 return (b.bandwidth || 0) - (a.bandwidth || 0);
             });
             chosen = keep;
+            if (near) {
+                var under = videos.filter(function (r) { return r.id <= near; });
+                videos = under.length ? under : videos.slice(-1);
+            }
             var audios = (dash.audio || []).filter(function (r) {
                 return r.segments;
             }).sort(function (a, b) { return (b.bandwidth || 0) - (a.bandwidth || 0); });

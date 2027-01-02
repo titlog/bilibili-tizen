@@ -3705,8 +3705,69 @@ var SelfTest = (function () {
         }, 30000]
     ];
 
+    /* --nextep (2027-01-02, #26): an episode ends, the next one starts by
+     * itself — with its opening in memory, then without. The free 4K episodes of ss28747.
+     * Required: that the opening was there, was used, was let go of, and that
+     * the episode went on. Not that it was faster — a file the CDN's edge has
+     * served once starts as fast without (the two came out the same on the
+     * first run). To measure, take episodes nobody here has opened. */
+    var nx = { took: { on: [], off: [] } };
+    function nxOpen(name) {
+        var o = {};
+        return [name, 300, function () {
+            var st = window.__stStrongState();
+            if (!o.on) {
+                o.on = true;
+                window.__stNoHistory = true;
+                if (nx.auto === undefined) { nx.auto = Settings.get("autoplayNext", true); Settings.set("autoplayNext", true); }
+                wxBack();
+                window.__stOpenCard({ epId: 733316, seasonId: 28747, title: "", pic: "" });
+                return WAIT;
+            }
+            return st && st.shown && st.epId === 733316 && swPos() > 2000 ? null : WAIT;
+        }, 40000, "没放出来"];
+    }
+    function nxEnd(preload) {
+        var o = { stage: 0 };
+        return [(preload ? "有预载" : "没预载") + "：播完自己接着放下一集", 50, function () {
+            var st = window.__stStrongState(), now = new Date().getTime(), held;
+            if (visible("shell")) { return "退回了网格"; }
+            if (!st) { return WAIT; }
+            if (o.stage === 0) {
+                if (!st.shown || swPos() < 2000) { return WAIT; }
+                window.__stNoEpisodePreload = !preload;
+                o.ep = st.epId; o.stage = 1; o.at = now;
+                return window.__stNearEnd(35000) ? WAIT : "拿不到时长";
+            }
+            if (o.stage === 1) {
+                held = Player.test.heldNow();
+                if (now - o.at < 3000 || !Player.restBuffered() || (preload && held.n < 4)) { return WAIT; }
+                o.held = held; o.stage = 2;
+                window.__stNearEnd(3000);
+                return WAIT;
+            }
+            if (st.epId === o.ep) { return WAIT; }
+            if (o.stage === 2) { o.stage = 3; o.t = now; }
+            if (!st.shown) { return WAIT; }
+            if (o.stage === 3) { o.stage = 4; o.ms = now - o.t; nx.took[preload ? "on" : "off"].push(o.ms); }
+            if (swPos() < 7000) { return WAIT; }
+            post((preload ? "有预载" : "没预载") + "：ep" + o.ep + " → ep" + st.epId + " 到画面约 " + o.ms + "ms，" + wxBadge() +
+                 (preload ? "，开播前内存里有 " + o.held.n + " 份 " + o.held.kb + "KB" : "") + "；现在还留着 " + Player.test.heldNow().n + " 份");
+            return Player.test.heldNow().n ? "出画面之后内存没放掉" : null;
+        }, 90000, function () { return "停在第 " + o.stage + " 步，内存里 " + JSON.stringify(Player.test.heldNow()) + "，剩下的都在缓冲里=" + Player.restBuffered(); }];
+    }
+    var nextEpSteps = [nxOpen("放第一集"), nxEnd(true), nxEnd(false),
+        ["收尾：退出，设置放回去", 500, function () {
+            window.__stNoEpisodePreload = false;
+            Settings.set("autoplayNext", nx.auto);
+            if (!wxBack()) { return "返回键没有回到网格"; }
+            post("没预载 " + nx.took.off.join(" / ") + "ms，有预载 " + nx.took.on.join(" / ") + "ms");
+            return Player.test.heldNow().n ? "退出之后内存没放掉" : null;
+        }]];
+
     function run() {
         var i = 0, failures = 0;
+        if (SELFTEST === "nextep") { steps = nextEpSteps; }
         if (SELFTEST === "live") { steps = steps.filter(function (s) { return /^直播/.test(s[0]); }); }
         if (SELFTEST === "pgc") { steps = steps.filter(function (s) { return /^番剧页/.test(s[0]); }); }
         if (SELFTEST === "uhd") { steps = uhdSteps; window.__stNoHistory = true; }

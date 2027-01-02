@@ -4742,16 +4742,11 @@
         var sx = sidxRefs(buf, Number(idx.split("-")[0]));
         if (!sx || !sx.refs.length) { return; }
         var posMs = 0;
-        var r = e.resume && e.resume.done && e.resume.ok ? e.resume.val : null;
-        if (r && r.cid === e.cid) { posMs = r.positionMs || 0; }
-        posMs = Math.max(posMs, Resume.positionMs(e.bvid, e.cid) || 0);
-        var at = sx.anchor, t = 0, i = 0, label, from, to;
-        if (posMs >= 30000) {
-            while (i < sx.refs.length - 1 && t + sx.refs[i].dur <= posMs / 1000) {
-                t += sx.refs[i].dur; at += sx.refs[i].size; i++;
-            }
-            label = "续播点段"; from = at; to = at + Math.min(65535, sx.refs[i].size - 1);
-        } else { return; }
+        var label, from, to, seg;
+        posMs = startOf(e);
+        if (!posMs) { return; }
+        seg = segmentAt(sx, posMs);
+        label = "续播点段"; from = seg.from; to = from + Math.min(65535, seg.size - 1);
         var w = { label: label, status: 0, ms: -1 }, t0 = new Date().getTime();
         e.warm.push(w);
         var xhr = new XMLHttpRequest();
@@ -7577,13 +7572,130 @@
      * the rest of this file is in the buffer and the link is idle (Player.steady
      * counts that), and the answer is what play() takes: playurl, player/v2 and
      * the headers of the two files it opens first. Once a session, and only
-     * when the next one will start by itself. Not for 番剧: play() takes no
-     * prefetch for an epId. */
+     * when the next one will start by itself. A 番剧 episode goes further:
+     * prefetchEpisode. */
     var SERIES_PREFETCH_MS = 20000;
     var seriesAsked = null;   /* the last one sent: {bvid, cid}, for the selftest */
+
+    /* The next episode of a series (2027-01-02, issue #26: a viewer on a
+     * gigabit line, a series in 4K, waiting at the start of every episode).
+     * Its addresses, and the opening itself — headers and first segment of the
+     * picture and of the sound — into memory, for the player to start from
+     * (player.js 「an opening already in memory」).
+     *
+     * Once the rest of this episode is in the buffer, so it cannot take
+     * anything from the one being watched, and no earlier than ninety seconds
+     * from the end: that covers the closing song, where 下一集 gets pressed.
+     * Only with 自动连播 on, when there will be a next one by itself. */
+    var EPISODE_PREFETCH_MS = 90000, EPISODE_HOLD_MAX = 8 * 1024 * 1024;
+    var episodeTicket = 0;
+    function dropEpisodeOpening() { episodeTicket++; return Player.dropHeld(); }
+    function prefetchEpisode(pos, dur) {
+        if (!dur || scrub || viewerPaused || liveRoom || window.__stNoEpisodePreload) { return; }
+        var left = dur - pos;
+        if (left > EPISODE_PREFETCH_MS || left < 1000) { return; }
+        if (!autoNextEnabled() || autoplaysSinceKey >= AUTOPLAY_UNATTENDED || !Player.restBuffered()) { return; }
+        var sn = seriesNext(playing.detail, playing.cid);
+        if (!sn || !sn.detail.epId || !sn.detail.bvid || !sn.cid) { return; }
+        playing.seriesAsked = true;
+        var d = sn.detail, cid = sn.cid, now = new Date().getTime(), near = Player.nowQn();
+        seriesAsked = { bvid: d.bvid, cid: cid };
+        dropEpisodeOpening();
+        var ticket = episodeTicket;
+        /* What play() will ask for once keepSeasonQn has carried the pick over. */
+        var qn = videoQn.qn && videoQn.season && videoQn.season === d.seasonId ? videoQn.qn : Settings.savedQnCap();
+        var e = { at: now, aid: d.aid || 0, bvid: d.bvid, cid: cid, epId: d.epId, nearEnd: true, qn: qn, warm: [] };
+        prunePrefetch(now);
+        lastPrefetchAt = now;
+        lastPrefetchBvid = d.bvid;
+        report("prefetch", "片尾还剩 " + Math.round(left / 1000) + " 秒、都在缓冲里了，预载番剧下一集 ep" + d.epId + "（上限 qn" + qn + "，现在放的 qn" + near + "）");
+        e.dash = prefetchSlot(function (ok, fail) { API.playurlDash(d.bvid, cid, qn, ok, fail, d.epId); });
+        e.resume = prefetchSlot(function (ok, fail) { API.playerV2(d.bvid, cid, ok, fail); });
+        prefetched[prefetchKey(d.bvid, cid)] = e;
+        setTimeout(function () { if (ticket === episodeTicket) { dropEpisodeOpening(); } }, PREFETCH_TTL);
+
+        function mint() {
+            e.strong = prefetchSlot(function (ok, fail) { API.playurlPgcStrong(d.epId, cid, qn, ok, fail); });
+            whenSettled(e.strong, function (sd) { open(sd, true); }, function (why) {
+                report("prefetch", "下一集的强令牌没铸成（" + why + "），开头不预载了");
+            });
+        }
+        var signable = Auth.isLoggedIn() && !!Auth.accessKey();
+        if (signable && webRefusedAt && now - webRefusedAt < WEB_REFUSED_WINDOW) { mint(); }
+        else {
+            whenSettled(e.dash, function (dash) { open(dash, false); }, function (why) {
+                report("prefetch", "下一集的播放地址没要到（" + why + "），到时候再要");
+            });
+        }
+
+        function open(dash, strong) {
+            if (ticket !== episodeTicket) { return; }
+            var first = Mpd.peek(dash, qn, near), t0 = new Date().getTime(), want = 0, kb = [], stopped = false;
+            /* One refusal is the token's, for both files. */
+            function refused() {
+                if (stopped) { return; }
+                stopped = true;
+                if (strong || !signable) { report("prefetch", "下一集的开头被拒（403），不预载了"); return; }
+                noteWebRefused();
+                report("prefetch", "下一集的 web 令牌被拒（403），换番剧 app 端点的强令牌再载");
+                mint();
+            }
+            function get(rep, label, from, to, ok) {
+                var xhr = new XMLHttpRequest(), w = { label: label, status: 0, ms: -1 }, t = new Date().getTime();
+                e.warm.push(w);
+                try {
+                    xhr.open("GET", rep.urls[0], true);
+                    xhr.setRequestHeader("Range", "bytes=" + from + "-" + to);
+                    xhr.responseType = "arraybuffer";
+                    xhr.timeout = 30000;
+                    xhr.onloadend = function () {
+                        w.status = xhr.status;
+                        w.ms = new Date().getTime() - t;
+                        if (ticket !== episodeTicket || stopped) { return; }
+                        if (xhr.status === 403) { refused(); return; }
+                        if (xhr.status !== 206 || !xhr.response || xhr.response.byteLength !== to - from + 1) { return; }
+                        Player.hold(rep.urls[0], from, xhr.response);
+                        ok(xhr.response);
+                    };
+                    xhr.send();
+                } catch (ex) {}
+            }
+            function file(rep, label) {
+                if (!rep || !rep.segments || !rep.urls || !rep.urls[0]) { return; }
+                want++;
+                var idx = rep.segments.index.split("-");
+                get(rep, label + "头", 0, Number(idx[1]), function (buf) {
+                    var sx = sidxRefs(buf, Number(idx[0]));
+                    if (!sx || !sx.refs.length) { return; }
+                    var at = segmentAt(sx, startOf(e));
+                    if (at.size > EPISODE_HOLD_MAX) { report("prefetch", label + "第一段有 " + Math.round(at.size / 1048576) + "MB，不放内存里"); return; }
+                    get(rep, label + "第一段", at.from, at.from + at.size - 1, function () {
+                        kb.push(label + (label === "视频" ? " qn" + rep.id : "") + " " + Math.round(at.size / 1024) + "KB");
+                        if (kb.length === want) {
+                            report("prefetch", "下一集的开头载好了：" + kb.join("、") + "，用了 " + (new Date().getTime() - t0) + "ms");
+                        }
+                    });
+                });
+            }
+            file(first.video, "视频");
+            file(first.audio, "音频");
+        }
+    }
+    /* Where that episode will start: 30 seconds is the least Resume keeps. */
+    function startOf(e) {
+        var r = e.resume && e.resume.done && e.resume.ok ? e.resume.val : null;
+        var ms = Math.max(r && r.cid === e.cid ? r.positionMs || 0 : 0, Resume.positionMs(e.bvid, e.cid) || 0);
+        return ms >= 30000 ? ms : 0;
+    }
+    function segmentAt(sx, posMs) {
+        var at = sx.anchor, t = 0, i = 0;
+        while (i < sx.refs.length - 1 && t + sx.refs[i].dur <= posMs / 1000) { t += sx.refs[i].dur; at += sx.refs[i].size; i++; }
+        return { from: at, size: sx.refs[i].size };
+    }
     function prefetchSeriesNext(pos, dur) {
-        if (!playing || playing.seriesAsked || !playing.detail || playing.detail.epId ||
-                !dur || scrub || viewerPaused || liveRoom) { return; }
+        if (!playing || playing.seriesAsked || !playing.detail) { return; }
+        if (playing.detail.epId) { prefetchEpisode(pos, dur); return; }
+        if (!dur || scrub || viewerPaused || liveRoom) { return; }
         var left = dur - pos;
         if (left > SERIES_PREFETCH_MS || left < 1000) { return; }
         if (!autoNextEnabled() || autoplaysSinceKey >= AUTOPLAY_UNATTENDED || !Player.steady()) { return; }
@@ -7606,6 +7718,7 @@
         closeOptions();
         cancelScrub();
         var was = playing;
+        endFare();
         Player.stop();
         playing = null;
         if (!was) { showPlayerUi(false); return; }
@@ -7930,6 +8043,84 @@
         if (on) { showChrome(); }
     }
 
+    /* ---------------- how a playback went (2027-01-02, issue #26) ----------------
+     * 「跑 4K 還是會遇到要讀取」, and nothing to look at: a stop that ends by
+     * itself was no failure, so nothing was uploaded, and in a log it was a
+     * 「卡住」 among hundreds of lines, next to the ones a seek makes.
+     *
+     * Once a second: did the picture move? Counted in ticks and not by the
+     * clock, so a night in standby is nothing. Apart from the stops: the wait
+     * for the first picture, the waits after a seek (the viewer asked for
+     * those), and waiting for the television's own network. One line when the
+     * playback ends; one that went badly is uploaded, at most one a day
+     * (Diag.slow). */
+    var FARE_TICK = 1000, SLOW_START_MS = 10000, BAD_STOPS = 3, BAD_STOPPED = 15;
+    function makeFare(bvid, seeksSoFar) {
+        var f = { start: -1, waited: 0, watched: 0, stops: 0, stopped: 0, longest: 0, seekWait: 0, offline: 0, worst: "" };
+        /* The count from before this playback: a seek made on the spinner is a seek too. */
+        var lastTick = 0, lastPos = -1, seeks = seeksSoFar || 0, seeking = false, run = 0, ctx = "";
+        /* `ms` is by the clock. If the set slept on the spinner the ticks know better. */
+        f.picture = function (ms) { if (f.start < 0) { f.start = Math.max(0, Math.min(ms, (f.waited + 2) * 1000)); } };
+        f.tick = function (at, s) {
+            if (at - lastTick < FARE_TICK * 0.7) { return; }   /* timers catching up after a busy second */
+            lastTick = at;
+            if (s.hidden) { run = 0; lastPos = s.pos; return; }
+            if (!s.shown) { if (s.offline) { f.offline++; } else { f.waited++; } return; }
+            if (s.paused) { run = 0; lastPos = s.pos; return; }
+            if (lastPos < 0) { lastPos = s.pos; seeking = s.seeks !== seeks; seeks = s.seeks; return; }   /* the second the picture came in */
+            if (s.seeks !== seeks) { seeking = true; seeks = s.seeks; run = 0; lastPos = s.pos; return; }
+            /* 400 ms: a second of 0.75x is 525 at the shortest tick. Less is the
+             * player stepping over the first frames' gap after a seek, not
+             * going on — eighteen seconds of a seek's wait were put down as a
+             * stop for a step of a tenth of a second. */
+            if (Math.abs(s.pos - lastPos) > 400) { lastPos = s.pos; run = 0; seeking = false; f.watched++; return; }
+            lastPos = s.pos;
+            if (s.left < 1500) { return; }        /* the last frame, waiting for `ended` */
+            if (s.offline) { f.offline++; return; }
+            if (seeking) { f.seekWait++; return; }
+            if (!run) { f.stops++; ctx = s.net(); }
+            run++; f.stopped++;
+            if (run > f.longest) { f.longest = run; f.worst = ctx; }
+        };
+        f.line = function () {
+            return "小结 " + bvid + "：" + (f.start >= 0 ? "开播 " + (f.start / 1000).toFixed(1) + " 秒" : "没出画面，等了 " + f.waited + " 秒") +
+                   "，看了 " + f.watched + " 秒，中途停 " + f.stops + " 次共 " + f.stopped + " 秒" +
+                   (f.stops ? "（最长 " + f.longest + " 秒：" + f.worst + "）" : "") +
+                   (f.seekWait ? "，拖进度等了 " + f.seekWait + " 秒" : "") + (f.offline ? "，等电视的网络 " + f.offline + " 秒" : "");
+        };
+        /* Bad enough to send, in words; "" when not. */
+        f.bad = function () {
+            var out = [];
+            if (f.start >= SLOW_START_MS) { out.push("开播等了 " + Math.round(f.start / 1000) + " 秒"); }
+            else if (f.start < 0 && f.waited * 1000 >= SLOW_START_MS) { out.push("等了 " + f.waited + " 秒没出画面"); }
+            if (f.stops >= BAD_STOPS || f.stopped >= BAD_STOPPED) { out.push("中途停 " + f.stops + " 次共 " + f.stopped + " 秒"); }
+            return out.length ? "播放卡：" + out.join("，") : "";
+        };
+        return f;
+    }
+    var fare = null, fareTimer = null;
+    function startFare(bvid) {
+        fare = makeFare(bvid, Player.appSeeks());
+        fareTimer = setInterval(function () {
+            if (!fare || !playing) { return; }
+            var pos = Player.hasPosition() ? Player.position() : lastKnownPosition, dur = Player.durationMs();
+            fare.tick(new Date().getTime(), {
+                shown: !!playing.shown, hidden: !!document.hidden, pos: pos, left: dur ? dur - pos : Infinity,
+                paused: !!(viewerPaused || scrub || Player.userPaused()), seeks: Player.appSeeks(),
+                offline: Player.netWaiting(), net: Player.netInfo
+            });
+        }, FARE_TICK);
+    }
+    function endFare() {
+        if (fareTimer) { clearInterval(fareTimer); fareTimer = null; }
+        var f = fare;
+        fare = null;
+        if (!f || (f.start < 0 && f.waited < 3)) { return; }
+        report("player", f.line());
+        var bad = f.bad();
+        if (bad) { Diag.slow(bad); }
+    }
+
     /* Where a video should start when the position did not come from this
      * television. Set just before play() by whoever knows better — today that
      * is a card from bilibili's own history, so a video left half-watched on
@@ -7974,6 +8165,7 @@
             reportProgress(Math.floor(lastKnownPosition / 1000), true,
                            Math.floor(lastKnownDuration / 1000));
         }
+        endFare();
         Player.stop();
         clearSubtitles();
         clearDanmaku();
@@ -7985,6 +8177,7 @@
          * hundred milliseconds before this; autoplay has no press at all. */
         playing.pressedAt = (pressAt && nowPress - pressAt < 20000) ? pressAt : nowPress;
         pressAt = 0;
+        startFare(detail.bvid);
 
         var startMs = Resume.positionMs(detail.bvid, cid);
         var fromPhone = false;
@@ -8108,7 +8301,8 @@
         /* Whatever the ring's dwell on this card already asked. A slot that
          * failed is asked again rather than trusted — the prefetch must never
          * be a way to fail that pressing the button afresh would not be. */
-        var pre = detail.epId ? null : takePrefetch(detail.bvid, cid);
+        var pre = takePrefetch(detail.bvid, cid);
+        if (!pre || !pre.epId) { dropEpisodeOpening(); }
         playing.prefetchTaken = !!pre;
         justPlayed = detail.bvid;
         function ask(slot, fetcher, onOk, onFail) {
@@ -8122,9 +8316,10 @@
          * is the one fresh cross-device answer (the phone's position), so a
          * prefetched one older than half a minute is asked again — keep
          * watching on the phone, sit down, press OK: the phone must win. */
-        var preResume = (pre && nowMs - pre.at < 30000) ? pre.resume : null;
+        /* An episode's is from the end of the one before it, watched here. */
+        var preResume = (pre && (pre.epId || nowMs - pre.at < 30000)) ? pre.resume : null;
         playing.prefetchNote = pre
-            ? "预取=" + ((pre.dash.done && pre.prog.done && pre.resume.done) ? "已到" : "在途") +
+            ? "预取=" + ((pre.dash.done && (!pre.prog || pre.prog.done) && pre.resume.done) ? "已到" : "在途") +
               "（" + (nowMs - pre.at) + "ms 前发出）"
             : "预取=无（" + (lastSkip && lastSkip.bvid === detail.bvid
                   ? "这张卡片被跳过：" + lastSkip.why
@@ -9058,6 +9253,8 @@
         backStack = [];
         bt.mark("关面板");
         var mode = Player.mode();
+        endFare();
+        dropEpisodeOpening();
         Player.stop();
         bt.mark("拆播放器");
         playing = null;
@@ -9293,9 +9490,14 @@
                  * is about the rescue, and minutes since the press say nothing. */
                 var sincePress = playing.shown ? "" :
                     "按下起=" + (new Date().getTime() - playing.pressedAt) + "ms ";
+                if (!playing.shown && fare) { fare.picture(new Date().getTime() - playing.pressedAt); }
                 playing.shown = true;
+                /* Its first segments have been asked for: what was not used by
+                 * now (another tier, another start) is not going to be. */
+                var fromMemory = dropEpisodeOpening();
                 report("player", (playing.timedLabel || "到画面") + " " + sincePress + Player.timings() +
-                       (playing.prefetchNote ? " | " + playing.prefetchNote : ""));
+                       (playing.prefetchNote ? " | " + playing.prefetchNote : "") +
+                       (fromMemory.n ? " 内存里取了 " + fromMemory.n + " 次 " + Math.round(fromMemory.bytes / 1024) + "KB" : ""));
                 playing.prefetchNote = "";
             }
             /* A 充电专属 video that plays is its 试看 clip: say so once, or its

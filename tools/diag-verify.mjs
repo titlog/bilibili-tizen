@@ -286,6 +286,32 @@ await t("自动上传：三分钟一份、一天十二份；手动不受这个�
   assert.ok(tv.reported.some((l) => l.includes("今天已经自动传了")));
 });
 
+await t("播放卡：一天一份，不占出事的名额也不挡它；旁边有出事的就让给它", () => {
+  const { SETTLE, AUTO_GAP, AUTO_PER_DAY } = television().Diag._test;
+  const auto = (tv) => tv.sent.map((x) => JSON.parse(x.body)).filter((b) => !b.manual);
+  let tv = television(); fill(tv);
+  tv.Diag.slow("播放卡：中途停 4 次共 21 秒"); tv.advance(SETTLE);
+  assert.deepEqual(auto(tv).map((b) => b.reason), ["播放卡：中途停 4 次共 21 秒"]);
+  tv.Diag.incident("播放错误"); tv.advance(SETTLE);
+  assert.equal(auto(tv).length, 2, "an incident seconds later still goes up");
+  tv.advance(AUTO_GAP); tv.Diag.slow("播放卡：又一次"); tv.advance(SETTLE);
+  assert.equal(auto(tv).length, 2, "the second of the day does not");
+  for (let i = 0; i < 20; i++) { tv.advance(AUTO_GAP); tv.Diag.incident("循环 " + i); tv.advance(SETTLE); }
+  assert.equal(auto(tv).length, AUTO_PER_DAY + 1, "it took nothing from the failures");
+  tv.advance(25 * 3600000); tv.Diag.slow("播放卡：第二天"); tv.advance(SETTLE);
+  assert.equal(auto(tv).at(-1).reason, "播放卡：第二天");
+
+  tv = television(); fill(tv);
+  tv.Diag.incident("播放错误"); tv.Diag.slow("播放卡：x"); tv.advance(SETTLE);
+  assert.deepEqual(auto(tv).map((b) => b.reason), ["播放错误"], "the same ring, once");
+  tv.advance(AUTO_GAP); tv.Diag.slow("播放卡：y"); tv.advance(SETTLE);
+  assert.equal(auto(tv).length, 2, "and the day's one was not used up by giving way");
+
+  tv = television(); fill(tv); tv.Diag.setEnabled(false);
+  tv.Diag.slow("播放卡：x"); tv.advance(60000);
+  assert.equal(tv.sent.length, 0, "off is off");
+});
+
 await t("手动连按：十秒内第二次被拒，状态里写着原因", () => {
   const tv = television();
   fill(tv);
@@ -368,6 +394,12 @@ await t("补传认得旧版本写的那一行：http 兜底、原因里带括号
     assert.equal(tv.sent.length, 1, line);
     assert.equal(lastBody(tv).reason, reason);
   }
+});
+
+await t("播放卡、上传也连不上：电视断网，下次启动不补传", () => {
+  const b = television({ storage: missedRing("没传上：连不上，走 http（https 连不上）（播放卡：中途停 4 次共 21 秒）") });
+  b.advance(b.Diag._test.RETRY_AFTER + 1000);
+  assert.equal(b.sent.length, 0);
 });
 
 await t("不补传：接收端拒收的（400、413）、后来传上过的、关着的、自测构建", () => {

@@ -7,7 +7,14 @@
  *     自动连播 off, the all-night limit and a recommendation still get the
  *     chooser (the last with its countdown);
  *   - prefetchSeriesNext: once, in the last 20 seconds, only when steady and
- *     only when the next one will start by itself; never for 番剧;
+ *     only when the next one will start by itself;
+ *   - prefetchEpisode (2027-01-02, #26): 番剧's — from ninety seconds out, once
+ *     the rest is in the buffer: addresses, headers and first segments; a 403
+ *     goes to the strong token once; leaving drops it;
+ *   - player.js: a request for bytes in memory is answered from there, by path
+ *     and range, with the network's address behind it;
+ *   - makeFare / endFare: a stop is not a seek, a pause, a night's standby or
+ *     the television's own network; what is bad enough goes to Diag.slow;
  *   - prefetchCard: a near-end prefetch goes out while the video plays, and
  *     the next part of the same bvid is not turned away as 「刚播过」;
  *   - player.js: the rest of the file in the buffer counts as steady.
@@ -46,6 +53,13 @@ const hooked = app.replace(anchor, `
         setJustPlayed: function (b) { justPlayed = b; },
         resetPrefetch: function () { clearTimeout(prefetchTimer); prefetched = {}; prefetchTimes = []; lastPrefetchAt = 0; lastSkip = null; },
         lastSkip: function () { return lastSkip; },
+        takePrefetch: takePrefetch,
+        setVideoQn: setVideoQn,
+        setRefused: function (at) { webRefusedAt = at; },
+        dropOpening: dropEpisodeOpening,
+        makeFare: makeFare,
+        startFare: startFare,
+        endFare: endFare,
         stub: function (o) {
             closeOptions = o.closeOptions; cancelScrub = o.cancelScrub; showPlayerUi = o.showPlayerUi;
             stopPlayback = o.stopPlayback; paintNextupUp = o.paintNextupUp; nextupGrid = o.nextupGrid;
@@ -59,15 +73,46 @@ const node = (id) => {
   return nodes.get(id);
 };
 let steady = true;
+/* for the 番剧 half: what is buffered, who is signed in, and a CDN whose files
+ * are a 100-byte header, a sidx, and segments of a given size */
+let rest = true, nowQn = 120, signedIn = true, resumeAt = 0, segSize = 3000000;
+const holds = [], xhrs = [], slow = [];
+const INDEX_FROM = 100, INDEX_TO = 100 + 32 + 12 * 4 - 1;
+function bytesOf(url, a, b) {
+  const buf = new ArrayBuffer(b - a + 1);
+  if (a === 0 && b === INDEX_TO) {
+    const d = new DataView(buf), p = INDEX_FROM, size = 32 + 12 * 4;
+    d.setUint32(p, size); [..."sidx"].forEach((c, i) => d.setUint8(p + 4 + i, c.charCodeAt(0)));
+    d.setUint32(p + 16, 1000); d.setUint32(p + 24, 0); d.setUint16(p + 30, 4);
+    for (let i = 0; i < 4; i++) { d.setUint32(p + 32 + i * 12, segSize + i); d.setUint32(p + 36 + i * 12, 20000); }
+  }
+  return buf;
+}
 const sandbox = {
   window: {}, console, Date, Math, JSON, String, Number, Array, Object, RegExp,
-  parseInt, parseFloat, isFinite, setTimeout, clearTimeout, setInterval, clearInterval,
+  parseInt, parseFloat, isFinite, clearTimeout, setInterval, clearInterval,
+  /* unref: the opening's five-minute clean-up must not keep this process up */
+  setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (ms > 60000) t.unref(); return t; },
   localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
   document: { getElementById: node, addEventListener: () => {}, body: {} },
   HoldSpeed: { create: () => ({ key: () => false, begin() {}, cancel() {}, interrupt() {} }) },
   Nav: { onKey: () => {}, onBack: () => {}, focus: (n) => focused.push(n.id), current: () => null },
   Player: { on: () => {}, stop: () => {}, steady: () => steady, steadyWhy: () => (steady ? "" : "前方缓冲只有 3.0s"),
-            strongHint: () => 0, unusableQns: () => [] },
+            strongHint: () => 0, unusableQns: () => [], appSeeks: () => 0, restBuffered: () => rest, nowQn: () => nowQn,
+            hold: (url, from, data) => holds.push({ file: url.split("?")[0].split("/").pop(), strong: /android/.test(url), from, size: data.byteLength }),
+            dropHeld: () => { const n = holds.length; holds.length = 0; return { n, bytes: 0 }; } },
+  Auth: { isLoggedIn: () => signedIn, accessKey: () => (signedIn ? "k" : "") },
+  Resume: { positionMs: () => resumeAt },
+  ArrayBuffer, DataView, Uint8Array,
+  XMLHttpRequest: class {
+    open(m, url) { this.url = url; } setRequestHeader(k, v) { this.range = v; }
+    send() {
+      xhrs.push(this);
+      const [a, b] = /bytes=(\d+)-(\d+)/.exec(this.range).slice(1).map(Number);
+      this.from = a; this.to = b;
+      this.answer = (status) => { this.status = status || 206; this.response = this.status === 206 ? bytesOf(this.url, a, b) : null; this.onloadend(); };
+    }
+  },
   Accounts: { activeId: () => "person-1" },
   API: {
     view: (bvid, ok) => ok({ bvid, aid: 9, cid: 99, title: "related" }),
@@ -76,12 +121,13 @@ const sandbox = {
     playerV2: (bvid, cid) => api.push("v2 " + bvid + " " + cid),
   },
   EpisodeNav: null,
-  Diag: { record: (kind, detail) => logged.push(kind + ": " + detail), plain: (d) => d, priv: (d) => d, incident() {} },
+  Diag: { record: (kind, detail) => logged.push(kind + ": " + detail), plain: (d) => d, priv: (d) => d, incident() {}, slow: (why) => slow.push(why) },
   REPORT_TO: "",
 };
 vm.createContext(sandbox);
 vm.runInContext(read("settings.js"), sandbox, { filename: "settings.js" });
 vm.runInContext(read("episode-nav.js"), sandbox, { filename: "episode-nav.js" });
+vm.runInContext(read("mpd.js"), sandbox, { filename: "mpd.js" });
 vm.runInContext(hooked, sandbox, { filename: "app.js" });
 const T = sandbox.window.__autoNextTest;
 const S = sandbox.Settings;
@@ -214,7 +260,6 @@ const chooserUp = () => !/hidden/.test(node("nextup").className);
   for (const [why, setup] of [
     ["自动连播关着", () => { S.set("autoplayNext", false); fresh(parts, 11); }],
     ["all-night limit", () => { T.setUnattended(100); fresh(parts, 11); }],
-    ["番剧", () => { fresh({ epId: 1, bvid: "BVp", season: pgcSeason, pages: [{ cid: 31 }] }, 31); }],
     ["last part", () => { fresh(parts, 12); }],
     ["a single video", () => { fresh({ bvid: "BV7", pages: [{ cid: 71 }] }, 71); }],
   ]) {
@@ -224,7 +269,132 @@ const chooserUp = () => !/hidden/.test(node("nextup").className);
     assert.equal(prefetchAsk.length, 0, why);
   }
   T.setUnattended(0); S.set("autoplayNext", true);
-  check("自动连播关着、连播到上限、番剧、最后一 P、单个视频：不预取");
+  check("自动连播关着、连播到上限、最后一 P、单个视频：不预取");
+}
+
+/* ---- 番剧: the next episode's opening ---- */
+{
+  const DUR = 1200000, tick = () => new Promise((ok) => setTimeout(ok, 5));
+  const season3 = { seasonId: 9, title: "番剧", episodes: [1, 2, 3].map((n) => ({ epId: n, bvid: "ep" + n, aid: n, cid: 30 + n, title: String(n) })), sections: [], seasons: [] };
+  const epAt = (n) => ({ epId: n, bvid: "ep" + n, seasonId: 9, season: season3, pages: [{ cid: 30 + n }] });
+  const rep = (id, kind, strong) => ({ id, codecs: kind === "a" ? "mp4a.40.2" : "hvc1.1.6.L153.90", bandwidth: id * 1000,
+    urls: ["https://cdn.test/" + kind + id + ".m4s?platform=" + (strong ? "android" : "pc")], segments: { init: "0-99", index: INDEX_FROM + "-" + INDEX_TO } });
+  const dash = (strong) => ({ video: [rep(122, "v", strong), rep(120, "v", strong), rep(112, "v", strong), rep(80, "v", strong)], audio: [rep(30280, "a", strong)] });
+  sandbox.MediaSource = { isTypeSupported: () => true };
+  const asked = [];
+  let webOk = null;
+  const plainDash = sandbox.API.playurlDash;
+  sandbox.API.playurlDash = (bvid, cid, qn, ok, fail, epId) => { asked.push("web ep" + epId + " qn" + qn); webOk = ok; };
+  sandbox.API.playurlPgcStrong = (epId, cid, qn, ok) => { asked.push("strong ep" + epId + " qn" + qn); ok(dash(true)); };
+  const open = (o = {}) => {
+    reset(); T.resetPrefetch(); T.dropOpening(); asked.length = xhrs.length = holds.length = 0; webOk = null;
+    S.set("autoplayNext", true); S.set("maxQn", 120); T.setUnattended(0); T.setRefused(0); T.setVideoQn("", 0);
+    rest = true; nowQn = 120; signedIn = true; resumeAt = 0; segSize = 3000000;
+    Object.assign(sandbox.window, { __stNoEpisodePreload: false });
+    T.setPlaying(session(epAt(o.ep || 1), 30 + (o.ep || 1)));
+  };
+  const ranges = () => xhrs.map((x) => x.url.split("/").pop().split("?")[0] + " " + x.from + "-" + x.to);
+
+  open(); T.nearEnd(DUR - 100000, DUR);
+  assert.deepEqual(asked, [], "100 s out: not yet");
+  rest = false; T.nearEnd(DUR - 60000, DUR);
+  assert.deepEqual(asked, [], "this episode still has bytes to fetch: the link is its own");
+  rest = true; T.nearEnd(DUR - 59000, DUR); T.nearEnd(DUR - 58000, DUR);
+  assert.deepEqual(asked, ["web ep2 qn120"], "once");
+  assert.equal(xhrs.length, 0, "nothing to fetch before the addresses are in");
+  webOk(dash(false)); await tick();
+  assert.deepEqual(ranges(), ["v120.m4s 0-" + INDEX_TO, "a30280.m4s 0-" + INDEX_TO], "the files it opens first: 4K in its ordinary look");
+  xhrs[0].answer(); xhrs[1].answer();
+  const first = INDEX_TO + 1;
+  assert.deepEqual(ranges().slice(2), ["v120.m4s " + first + "-" + (first + segSize - 1), "a30280.m4s " + first + "-" + (first + segSize - 1)]);
+  xhrs[2].answer(); xhrs[3].answer();
+  assert.deepEqual(holds.map((h) => h.file + "@" + h.from), ["v120.m4s@0", "a30280.m4s@0", "v120.m4s@" + first, "a30280.m4s@" + first]);
+  assert.ok(logged.some((l) => /下一集的开头载好了：.*视频 qn120 2930KB/.test(l)), logged.join("|"));
+  const e = T.takePrefetch("ep2", 32);
+  assert.ok(e && e.epId === 2 && e.dash.ok, "and play() is handed the addresses");
+  check("番剧：剩下的都进了缓冲、最多提前 90 秒，预载下一集的地址、文件头和第一段，一次");
+
+  open(); nowQn = 80; T.nearEnd(DUR - 50000, DUR); webOk(dash(false)); await tick();
+  assert.match(ranges()[0], /^v80\.m4s /, "playing at 1080P: the next one opens there too");
+  open(); T.setVideoQn("ep1", 122, 9); nowQn = 122; T.nearEnd(DUR - 50000, DUR);
+  assert.deepEqual(asked, ["web ep2 qn122"], "a season's pick is what the next episode is asked under");
+  webOk(dash(false)); await tick();
+  assert.match(ranges()[0], /^v122\.m4s /);
+  open(); resumeAt = 45000; T.nearEnd(DUR - 50000, DUR); webOk(dash(false)); await tick();
+  xhrs[0].answer();
+  assert.equal(ranges()[2], "v120.m4s " + (first + 2 * segSize + 1) + "-" + (first + 3 * segSize + 2), "watched to 0:45 before: the third segment");
+  check("番剧：取的是现在放的那档、选过的画质、上次看到的那一段");
+
+  open(); T.nearEnd(DUR - 50000, DUR); webOk(dash(false)); await tick();
+  xhrs[0].answer(403); xhrs[1].answer(403); await tick();
+  assert.deepEqual(asked, ["web ep2 qn120", "strong ep2 qn120"], "refused: the strong token, once");
+  assert.equal(xhrs.length, 4); xhrs[2].answer(); xhrs[3].answer(); xhrs[4].answer(); xhrs[5].answer();
+  assert.equal(holds.length, 4); assert.ok(holds.every((h) => h.strong));
+  assert.ok(T.takePrefetch("ep2", 32).strong.ok, "and play() gets the strong manifest");
+  open(); T.setRefused(Date.now()); T.nearEnd(DUR - 50000, DUR); await tick();
+  assert.deepEqual(asked, ["web ep2 qn120", "strong ep2 qn120"], "refused lately: the strong one at once");
+  assert.ok(xhrs.length === 2 && xhrs.every((x) => /android/.test(x.url)));
+  open(); signedIn = false; T.nearEnd(DUR - 50000, DUR); webOk(dash(false)); await tick();
+  xhrs[0].answer(403); await tick();
+  assert.deepEqual(asked, ["web ep2 qn120"], "nobody signed in: nothing to trade up to");
+  check("番剧：预载时被拒就换强令牌，一次；没登录就算了");
+
+  open(); T.nearEnd(DUR - 50000, DUR); webOk(dash(false)); await tick(); xhrs[0].answer();
+  T.dropOpening(); xhrs[1].answer(); xhrs[2].answer();
+  assert.equal(holds.length, 0, "left: what was held is dropped and what was on its way is not kept");
+  open(); segSize = 9 * 1024 * 1024; T.nearEnd(DUR - 50000, DUR); webOk(dash(false)); await tick(); xhrs[0].answer();
+  assert.equal(xhrs.length, 2, "a segment over 8 MB stays on the network");
+  for (const [why, setup] of [["自动连播关着", () => S.set("autoplayNext", false)], ["all-night limit", () => T.setUnattended(100)],
+                              ["last episode", () => T.setPlaying(session(epAt(3), 33))]]) {
+    open(); setup(); T.nearEnd(DUR - 50000, DUR); assert.deepEqual(asked, [], why);
+  }
+  S.set("autoplayNext", true); T.setUnattended(0); T.setVideoQn("", 0); T.dropOpening();
+  sandbox.API.playurlDash = plainDash;
+  check("番剧：退出就扔掉，太大的不放内存，自动连播关着 / 到上限 / 最后一集不预载");
+}
+
+/* ---- how a playback went ---- */
+{
+  let at = 0, seeks = 0;
+  const run = (f, n, o) => { for (let i = 0; i < n; i++) { at += o.every || 1000; if (o.move) { pos += o.move; } f.tick(at, { shown: true, hidden: false, paused: false, offline: false, left: 1e9, seeks, pos, net: () => "3840x2160 估 5230kbps", ...o }); } };
+  let pos = 0;
+  const begin = () => { const f = T.makeFare("BVx", seeks); pos = 0; return f; };
+  let f = begin();
+  run(f, 2, { shown: false }); f.picture(2400); run(f, 60, { move: 1000 }); run(f, 4, {}); run(f, 30, { move: 1000 }); run(f, 2, {}); run(f, 5, { move: 1000 });
+  assert.match(f.line(), /^小结 BVx：开播 2\.4 秒，看了 9\d 秒，中途停 2 次共 6 秒（最长 4 秒：3840x2160 估 5230kbps）$/);
+  assert.equal(f.bad(), "", "two stops, six seconds: in the log, not sent");
+  f = begin(); f.picture(1000); run(f, 5, { move: 1000 });
+  for (let i = 0; i < 3; i++) { run(f, 1, {}); run(f, 20, { move: 1000 }); }
+  assert.equal(f.bad(), "播放卡：中途停 3 次共 3 秒");
+  f = begin(); f.picture(1000); run(f, 5, { move: 1000 }); run(f, 15, {});
+  assert.equal(f.bad(), "播放卡：中途停 1 次共 15 秒", "left during it: counted all the same");
+  f = begin(); run(f, 12, { shown: false }); f.picture(12300);
+  assert.equal(f.bad(), "播放卡：开播等了 12 秒");
+  f = begin(); run(f, 11, { shown: false });
+  assert.equal(f.bad(), "播放卡：等了 11 秒没出画面");
+  check("小结：开播、停几次、多久；停三次、共 15 秒、开播 10 秒才算明显");
+
+  f = begin(); f.picture(1000); run(f, 5, { move: 1000 });
+  seeks++; pos = 600000; run(f, 3, {}); run(f, 1, { move: 120 }); run(f, 5, {}); run(f, 5, { move: 1000 });   /* a seek, its wait, the step over the gap */
+  run(f, 40, { paused: true }); run(f, 5, { move: 1000 });                          /* a pause */
+  run(f, 20, { offline: true }); run(f, 5, { move: 1000 });                         /* the set's own network */
+  at += 8 * 3600000; run(f, 1, { hidden: true }); run(f, 5, { move: 1000 });        /* a night in standby */
+  run(f, 30, { left: 900 });                                                        /* the last frame */
+  run(f, 6, { every: 100 });                                                        /* timers catching up */
+  assert.equal(f.stops, 0, f.line()); assert.equal(f.bad(), "");
+  assert.match(f.line(), /中途停 0 次共 0 秒，拖进度等了 8 秒，等电视的网络 20 秒$/);
+  f = begin(); run(f, 2, { shown: false }); f.picture(2000); pos = 250; run(f, 1, {}); run(f, 5, { move: 1000 });
+  assert.equal(f.stops, 0, "the second the picture came in is not a stop: " + f.line());
+  f = begin(); run(f, 2, { shown: false }); seeks++; f.picture(2000); run(f, 9, {}); run(f, 3, { move: 1000 });
+  assert.equal(f.stops, 0, "a seek before the first picture was counted: " + f.line());
+  f = begin(); run(f, 3, { shown: false }); at += 8 * 3600000; f.picture(8 * 3600000);
+  assert.equal(f.bad(), "", "slept on the spinner: the ticks count, not the clock");
+  check("小结：拖进度、暂停、断网、待机、片尾最后一帧都不算停");
+
+  logged.length = slow.length = 0;
+  T.startFare("BVy"); T.endFare();
+  assert.equal(logged.length, 0, "opened and left at once: no line");
+  assert.deepEqual(slow, []);
 }
 
 /* ---- prefetchCard itself ---- */
@@ -260,10 +430,11 @@ const chooserUp = () => !/hidden/.test(node("nextup").className);
       pause() {}, play() { return Promise.resolve(); }, appendChild() {}, querySelector: () => null, querySelectorAll: () => [] });
     return els.get(id);
   };
+  const filters = [], schemes = {};
   class FakeShaka {
     static isBrowserSupported() { return true; }
     attach() {} configure() {} getConfiguration() { return { streaming: { retryParameters: {} } }; }
-    addEventListener() {} getNetworkingEngine() { return { registerRequestFilter() {}, registerResponseFilter() {} }; }
+    addEventListener() {} getNetworkingEngine() { return { registerRequestFilter(fn) { filters.push(fn); }, registerResponseFilter() {} }; }
     load() { return Promise.resolve(); } unload() { return Promise.resolve(); }
     getVariantTracks() { return []; } getManifest() { return null; } getBufferedInfo() { return { video: [], audio: [] }; }
     seekRange() { return { start: 0, end: 0 }; } getStats() { return {}; } isBuffering() { return false; }
@@ -281,7 +452,9 @@ const chooserUp = () => !/hidden/.test(node("nextup").className);
     performance: { getEntriesByType: () => [] },
     Diag: { record() {}, plain: (s) => s, priv: (s) => s }, Auth: { isLoggedIn: () => false, accessKey: () => "" },
     API: { reachable() {} },
-    shaka: { Player: FakeShaka, polyfill: { installAll() {} }, net: { NetworkingEngine: { RequestType: { MANIFEST: 0, SEGMENT: 1 } } } },
+    shaka: { Player: FakeShaka, polyfill: { installAll() {} },
+             net: { NetworkingEngine: { RequestType: { MANIFEST: 0, SEGMENT: 1 }, registerScheme(name, fn) { schemes[name] = fn; } } },
+             util: { AbortableOperation: class { constructor(promise) { this.promise = promise; } }, Error: class {} } },
   });
   c.window = c; c.addEventListener = () => {};
   vm.runInContext(read("settings.js"), c);
@@ -308,6 +481,29 @@ const chooserUp = () => !/hidden/.test(node("nextup").className);
   v.currentTime = 299.2; buffered(0, 0);
   assert.notEqual(c.Player.steadyWhy(), "", "nothing buffered is never steady");
   check("播放器：剩下的全在缓冲里也算稳（片尾 20 秒不可能有 20 秒前方缓冲）");
+
+  v.currentTime = 250; buffered(0, 280);
+  assert.equal(c.Player.restBuffered(), false, "thirty seconds ahead is steady, and is not the rest");
+  buffered(200, 299.4);
+  assert.equal(c.Player.restBuffered(), true);
+
+  const ask = (uri, range) => { const r = { uris: [uri, "https://b.test/second"], headers: { Range: range } }; filters[0](1, r); return r; };
+  const bytes = new Uint8Array(1000).map((_, i) => i % 251);
+  c.Player.hold("https://a.test/upgcxcode/9/9-1-30120.m4s?platform=pc&upsig=1", 5000, bytes.buffer);
+  let r = ask("https://other.test/upgcxcode/9/9-1-30120.m4s?platform=android&upsig=2", "bytes=5100-5299");
+  assert.match(r.uris[0], /^held:/); assert.equal(r.uris.length, 3, "the network stays behind it");
+  const got = await schemes.held(r.uris[0]).promise;
+  assert.deepEqual([...new Uint8Array(got.data)], [...bytes.slice(100, 300)]);
+  assert.equal(got.fromCache, true); assert.equal(got.headers["content-range"].split("/")[0], "bytes 5100-5299");
+  assert.match(got.uri, /^https:\/\/other\.test\//, "the log still names the host that was asked");
+  await assert.rejects(schemes.held(r.uris[0]).promise, "answered once: a retry goes to the next address");
+  for (const [uri, range] of [["https://a.test/upgcxcode/9/9-1-30080.m4s", "bytes=5100-5299"], ["https://a.test/upgcxcode/9/9-1-30120.m4s", "bytes=5100-6000"],
+                              ["https://a.test/upgcxcode/9/9-1-30120.m4s", "bytes=4999-5100"], ["https://a.test/upgcxcode/9/9-1-30120.m4s", ""]]) {
+    assert.equal(ask(uri, range).uris[0], uri, "another file, past the end, before the start, no range: the network's");
+  }
+  assert.equal(c.Player.dropHeld().n, 1);
+  assert.match(ask("https://a.test/upgcxcode/9/9-1-30120.m4s", "bytes=5100-5299").uris[0], /^https:/, "dropped");
+  check("播放器：内存里有的按文件和字节范围给，只给一次，网络地址排在后面；没有的照旧");
 }
 
 console.log("autonext-verify: " + checks + " checks passed");

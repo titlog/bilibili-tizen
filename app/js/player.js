@@ -704,7 +704,9 @@ var Player = (function () {
     var lastAppSeekTo = 0;
     var lastTickSec = 0;      /* playhead as of the last timeupdate — the "from" */
 
+    var appSeeks = 0;      /* for app.js's account of a playback: a wait after a seek is the seek's */
     function noteAppSeek(targetMs) {
+        appSeeks++;
         lastAppSeekAt = new Date().getTime();
         lastAppSeekTo = targetMs;
     }
@@ -1577,6 +1579,7 @@ var Player = (function () {
                  * flight from the manifest being torn down (a rebuild's clock
                  * starts before its teardown) was being stamped req1=20ms. */
                 if (marks && marks.manifest !== undefined) { mark("req1"); }
+                if (held.length) { heldFor(request, String(h)); }
             });
             ne.registerResponseFilter(function (type, response) {
                 if (type !== RT.SEGMENT) { return; }
@@ -2785,6 +2788,64 @@ var Player = (function () {
         return "前方缓冲只有 " + ahead.toFixed(1) + "s";
     }
 
+    /* Everything that is left of this video is in the buffer: whatever is asked
+     * of the link now, the one being watched cannot miss. Stricter than steady
+     * — twenty seconds ahead is not the end of it (app.js prefetchEpisode) —
+     * and without its minute of grace after a rescue: with nothing left to
+     * fetch there is nothing to keep out of the way of. */
+    function restBuffered() {
+        if (mode !== "mse") { return false; }
+        try {
+            var v = el("html5-video"), ahead = bufferedAhead(v);
+            return v.duration > 0 && isFinite(v.duration) && ahead > 0 &&
+                   ahead >= v.duration - v.currentTime - 1.5;
+        } catch (e) { return false; }
+    }
+
+    /* ---------------- an opening already in memory (2027-01-02, #26) ----------------
+     * The next episode's headers and first segments, fetched by app.js while
+     * the end of this one plays out of the buffer. A 4K first segment is 3–4
+     * MB, the longest single wait in the start of an episode. Shaka is not
+     * told: its request goes out as usual, and the request filter points the
+     * ones that are in here at a scheme of our own. The network's own address
+     * stays behind it in the list, so a miss is an ordinary request.
+     *
+     * Keyed by path and byte range, not by url: the strong token's url and the
+     * web one's name the same file. Each answer is a copy, `fromCache` keeps
+     * it out of the bandwidth estimate. */
+    var held = [], heldTickets = {}, heldNo = 0, heldUsed = { n: 0, bytes: 0 }, heldReady = false;
+    function installHeld() {
+        if (heldReady) { return true; }
+        var NE = shaka.net.NetworkingEngine;
+        if (!NE.registerScheme || !shaka.util || !shaka.util.AbortableOperation) { return false; }
+        NE.registerScheme("held", function (uri) {
+            var t = heldTickets[uri];
+            delete heldTickets[uri];
+            return new shaka.util.AbortableOperation(
+                t ? Promise.resolve(t) : Promise.reject(new shaka.util.Error(1, 1, 1002, uri)),
+                function () { return Promise.resolve(); });
+        });
+        heldReady = true;
+        return true;
+    }
+    function heldFor(request, range) {
+        var m = /^bytes=(\d+)-(\d+)$/.exec(range), uri = String(request.uris[0] || "");
+        if (!m) { return; }
+        var path = swapPathOf(uri), a = Number(m[1]), b = Number(m[2]);
+        for (var i = 0; i < held.length; i++) {
+            var h = held[i];
+            if (h.path !== path || a < h.from || b >= h.from + h.data.byteLength) { continue; }
+            if (!installHeld()) { return; }
+            var id = "held:" + (++heldNo), data = h.data.slice(a - h.from, b - h.from + 1);
+            heldTickets[id] = { uri: uri, originalUri: uri, data: data, status: 206, timeMs: 0, fromCache: true,
+                                headers: { "content-range": "bytes " + a + "-" + b + "/" + (b + 1) } };
+            request.uris = [id].concat(request.uris);
+            heldUsed.n++;
+            heldUsed.bytes += data.byteLength;
+            return;
+        }
+    }
+
     function playDashWithShaka(dash, startMs, isRetry, prefer, capId) {
         cancelHoldRate("rebuild");
         /* Not loaded yet: wait for it, then start — unless this start was
@@ -3744,6 +3805,9 @@ var Player = (function () {
             fakeFailover: function () {
                 if (typeof SELFTEST !== "undefined" && SELFTEST) { fakeFailover = 1; fakeNoMint = true; }
             },
+            heldNow: function () {
+                return { n: held.length, kb: Math.round(held.reduce(function (sum, h) { return sum + h.data.byteLength; }, 0) / 1024) };
+            },
             endFakes: function () { fakeFailover = 0; fakeNoMint = false; },
             /* Seconds the file falls short of its declared length (0 ends the
              * pretence); answers how many ends the watchdog has called. */
@@ -3839,6 +3903,34 @@ var Player = (function () {
          * while a video plays. AVPlay says nothing about its buffer, so it
          * is never "steady" here: no evidence, no extra requests. */
         steady: function () { return steadyWhy() === ""; },
+        restBuffered: restBuffered,
+        /* See 「an opening already in memory」. `url` with its query or without. */
+        hold: function (url, from, data) { held.push({ path: swapPathOf(url), from: from, data: data }); },
+        dropHeld: function () {
+            var was = heldUsed;
+            held = []; heldTickets = {}; heldUsed = { n: 0, bytes: 0 };
+            return was;
+        },
+        /* The tier on screen, as bilibili numbers it; 0 when there is none to name. */
+        nowQn: function () {
+            var t = mode === "mse" && shakaPlayer ? currentVideoTrack(shakaPlayer) : null;
+            return t ? Number(t.originalVideoId || t.id) || 0 : 0;
+        },
+        appSeeks: function () { return appSeeks; },
+        /* Waiting for the television's own network to come back (netRescue). */
+        netWaiting: function () { return !!netWait && netWait === mseGeneration; },
+        /* What the link looked like at a stop: no urls, no titles. */
+        netInfo: function () {
+            var out = "";
+            try {
+                var v = el("html5-video"), st = (mode === "mse" && shakaPlayer && shakaPlayer.getStats()) || {};
+                out = (st.height ? st.width + "x" + st.height + " " : mode + " ") +
+                      (st.estimatedBandwidth ? "估 " + Math.round(st.estimatedBandwidth / 1000) + "kbps " : "") +
+                      (mode === "mse" ? "前方 " + bufferedAhead(v).toFixed(1) + "s readyState=" + v.readyState + " " : "") +
+                      (lastSegReq && lastSegReq.uri ? hostOf(lastSegReq.uri) : "");
+            } catch (e) {}
+            return out.replace(/\s+$/, "");
+        },
         /* The set stopped decoding, whatever it is given (see noteDecoderFail). */
         decoderDead: decoderDead,
         /* "" when steady, otherwise what failed — for the 预取=无 note. */

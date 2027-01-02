@@ -41,6 +41,9 @@ SELFTEST=false
 [ "$1" = "--live" ] && SELFTEST='"live"'
 # --pgc: the poster pages of --selftest and nothing else (2027-01-02, issue #26).
 [ "$1" = "--pgc" ] && SELFTEST='"pgc"'
+# --nextep: an episode ends and the next one starts, with its opening preloaded
+# and without (2027-01-02, issue #26), about a minute.
+[ "$1" = "--nextep" ] && SELFTEST='"nextep"'
 # BILI_UPDATE_MANIFEST=http://<this machine>:<port>/manifest.json: where this
 # development build looks for updates (update.js honours it only when REPORT_TO
 # is set) — to test self-update on the set. Reset on exit like the rest.

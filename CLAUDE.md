@@ -58,6 +58,7 @@ zsh tools/deploy.sh --subtitles  # 字幕开关、语言选择与即时清除，
 zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --live      # 只跑 --selftest 里直播那些步（约 3 分钟）
 zsh tools/deploy.sh --pgc       # 只跑 --selftest 里番剧页那些步（海报页、翻页、打开、换集、返回、接着放、选「4K SDR 增强」，约 2 分钟）
+zsh tools/deploy.sh --nextep    # 番剧播完自己接下一集，开头预载了 / 没预载各一次（约 1 分钟）
 zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
 BILI_UPDATE_MANIFEST=http://<这台电脑>:<端口>/manifest.json zsh tools/deploy.sh --wakeupdate  # 醒来时换上下好的版本（三轮页面加载，本机更新源给两个测试版本）
@@ -121,7 +122,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   `Diag.incident()` 的地方）时把最近 600 行传到 `server/diag-worker.mjs`（Cloudflare Worker + D1，在自己的域名上 —— 10-25 起域名挂在 `~/code/diag` 那个统一入口上、它把这几条路径转过来，这里**不挂 routes**；`workers.dev`
   在有的网络里连不上），设置里能手动传（不到 5 行不传）、能关，默认开。`node tools/diag-logs.mjs --device <设置页里的编号>` 读。**往 `report()` 里放标题、
   用户名、UP 主名、收藏夹名、搜索词，一律包 `Diag.priv()`**（`diag-verify` 卡着 `.title` / `.uname` / `.author`），mid、签名参数
-  和 IP 由 `scrub()` 兜底（接收端存之前再去一遍）。新的失败出口用 `trouble(文字)` 而不是 `toast()`。**没传上的下次启动一分钟后补传一次**
+  和 IP 由 `scrub()` 兜底（接收端存之前再去一遍）。新的失败出口用 `trouble(文字)` 而不是 `toast()`。**没出错、但停得明显的播放也传**（1.6.16，`endFare` → `Diag.slow`）：一个视频中途停 3 次以上、共 15 秒以上，或者开播等了 10 秒以上，原因以「播放卡：」开头；一天一份，不占出事的名额；
+  每个视频结束记一行 `小结 BV…：开播 … 秒，看了 …，中途停 … 次共 … 秒（最长 …）`，拖进度、暂停、断网、待机不算停。**没传上的下次启动一分钟后补传一次**
   （10-25：接收端 404 了八小时，那段时间的全丢了；认旧版本写的「没传上」，不占三分钟间隔）。**上传本身「连不上 / 超时」、出事原因又全是
   HTTP 0 / network error / timeout（12-09 起还有 CONNECTION_FAILED、「网络一直不顺」）的，不补传**：那是电视断网（11-17…11-25 三分之一的上传是这个）；B 站连不上而上传连得上的照传。
   **补传那份的「跑的」是补传时的版本，不是出事时的**（11-24：一台在 1.4.14 上出的事，次日以 1.6.0 的名义补上来）—— 先看日志里出事那段的 `update:` 行。**从源码装的构建也传**（1.4.1 起：#7 那台源码构建出了事，一行都没到我们这）；
@@ -314,7 +316,9 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   Tizen 5.5 上开面板 1.1 秒；桌面 6 倍降速量两次强制排版 100+110ms → 9+9ms），两头一个翻页的格子，开面板那行写「花絮 已画/总数」。搜索综合结果里的番剧 / 影视置顶在视频网格前。
 - **自动连播开着时，分 P、合集、番剧的下一段播完直接放**（issue #25，12-14）：`seriesNext()` 给的下一段不出「即将播放」、不倒计时（`straightOn`），
   倒计时只留给相关推荐；自动连播关着、连播到 100 个上限照旧停在「即将播放」。下一段在这一段**最后 20 秒预取**（`prefetchSeriesNext`，每段一次，要 `Player.steady()` ——
-  「剩下的全在缓冲里」也算稳），番剧不预取。`autonext-verify` 卡着；自测测选择界面的那两段用 `__stSeriesChooser` 把分 P 挡回选择界面。→ `docs/界面与交互.md`
+  「剩下的全在缓冲里」也算稳）。**番剧预载得更多**（`prefetchEpisode`，1.6.16，issue #26）：这一集剩下的都进了缓冲（`Player.restBuffered()`）、最多提前 90 秒，
+  取下一集的地址、文件头和画面 / 声音的第一段进内存，开播时按文件和字节范围从内存给 Shaka（`player.js` 的 `held:`）；web 令牌 403 就换强令牌再载；出画面或退出就放掉。
+  没人放过的集 4.0 / 4.5 秒 → 1.5 秒；边缘节点热着的集前后一样。`autonext-verify` 卡着；自测测选择界面的那两段用 `__stSeriesChooser` 把分 P 挡回选择界面。→ `docs/界面与交互.md`
 - 面板里那一排下面是「画质 · 字幕 · 自动连播」（PR #11 / #18，11-08 合入，挑过）。**画质只管正在看的这个视频**（这个稿件的每个分 P，
   番剧是这一季的每一集 —— `keepSeasonQn`，1.6.15；换视频、退出就清），不写设置页的 `maxQn`：存在 `Settings.setVideoQnCap()`，因为 player.js 按 `Settings.qnCap()` 建清单；设置页读 `savedQnCap()`。
   换档走 `play(detail, cid, 位置, 暂停着)` 从原处重开（和换集同一条路），不在播放器里原地换轨；选项一档一个结果、按视频实际有的档命名。
@@ -453,7 +457,8 @@ tools/
   subtitle-controls-verify.mjs  面板里的字幕开关、选轨、语言偏好、迟到的响应作废；卡发布
   video-quality-verify.mjs    面板「画质」：一档一个结果、只管这个视频（到得了 player.js、不动设置页；番剧管一季）、「4K SDR 增强」、换了上限的预取不用、
                               播放器丢掉的档不列；被丢的档是为什么丢的（面板上限 / 解码器 / Shaka 自己挑掉）记一次；卡发布
-  autonext-verify.mjs         自动连播：分 P / 合集 / 番剧直接接着放、推荐照旧倒计时、片尾 20 秒预取、剩下的全在缓冲里算稳；卡发布
+  autonext-verify.mjs         自动连播：分 P / 合集 / 番剧直接接着放、推荐照旧倒计时、片尾 20 秒预取、剩下的全在缓冲里算稳；番剧下一集的开头预载、从内存给；
+                              播放小结怎么算停、多卡才传；卡发布
   hold-speed-verify.mjs       长按确认 2 倍速：短按、长按、连发、缓冲、播放器打断、覆盖层、播完（走 app.js 的 ended）、连发测量；卡发布
   livedm-verify.mjs   直播弹幕：inflate 对 zlib、拆包、过滤、连接重试 / 放弃（假 socket 假时钟）；--live 连一个真房间；卡发布
   danmaku-verify.mjs  弹幕：解析、去重、轨道不重叠；--browser 在桌面浏览器里量帧耗时；卡发布（node 那部分）

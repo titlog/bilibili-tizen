@@ -151,9 +151,10 @@ zsh tools/deploy.sh     # check, sign, install, launch — about 15 seconds
   progress isn't reported. The differences are in [`docs/登录路径.md`](docs/登录路径.md) (Chinese).
 - An expired token means scanning again (token refresh isn't implemented,
   because its endpoint hasn't been verified).
-- **Diagnostic logs (from 1.3.2)**: when something goes wrong, the app sends the
-  developer the information needed to find out why, and nothing that identifies
-  you. It can be switched off in 设置 (settings); when reporting a problem, quote
+- **Diagnostic logs (from 1.3.2)**: when something goes wrong, or when playback
+  keeps stopping to buffer (from 1.6.16, at most once a day for that), the app
+  sends the developer the information needed to find out why, and nothing that
+  identifies you. It can be switched off in 设置 (settings); when reporting a problem, quote
   the TV's code shown there.
 - Builds installed from source send diagnostic logs the same way as the release
   package (from 1.4.1), and can be switched off in 设置; or put `BILI_DIAG_TO=off`
@@ -198,7 +199,7 @@ the row below and likes too; holding OK on a card still works); and a
 suit how big the TV is and how far the sofa). These come from
 [PR #2](https://github.com/titlog/bilibili-tizen/pull/2).
 
-The playback panel also has a row of **quality · subtitles · autoplay**: quality applies to the video you are watching only, or to every episode of the season for a series (it carries on from where it was and leaves the quality cap in settings alone), and is where 4K's "SDR 增强" (SDR enhanced) is picked on the series that have it; subtitles can be switched on or off and a track picked, and the language you pick is remembered (human subtitles first within a language); autoplay is one press. Back collapses the choices first, then closes the panel. This row comes from PRs #11 and #18.
+The playback panel also has a row of **quality · subtitles · autoplay**: quality applies to the video you are watching only, or to every episode of the season for a series (it carries on from where it was and leaves the quality cap in settings alone), and is where 4K's "SDR 增强" (SDR enhanced) is picked on the series that have it; subtitles can be switched on or off and a track picked, and the language you pick is remembered (human subtitles first within a language); autoplay is one press, and for a series it has the opening of the next episode loaded before this one ends. Back collapses the choices first, then closes the panel. This row comes from PRs #11 and #18.
 
 **Does not**:
 - **Casting from the phone.** A cast receiver has to listen on a network port,

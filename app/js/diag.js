@@ -186,7 +186,7 @@ var Diag = (function () {
     }
     function sentState() {
         var s = parse(get(K_SENT)) || {};
-        if (s.day !== today()) { s = { day: today(), n: 0, at: 0, manualAt: s.manualAt || 0 }; }
+        if (s.day !== today()) { s = { day: today(), n: 0, at: 0, slow: 0, manualAt: s.manualAt || 0 }; }
         return s;
     }
 
@@ -213,7 +213,7 @@ var Diag = (function () {
     }
 
     /* reason: why this upload happened, in the words the viewer saw. */
-    function send(reason, manual, done, retry) {
+    function send(reason, manual, done, retry, slowOne) {
         done = done || function () {};
         /* A manual press is answered on 设置's status line, so every way it can
          * end — refused here included — is kept in `last`. */
@@ -236,6 +236,8 @@ var Diag = (function () {
         if (manual) {
             if (t - (s.manualAt || 0) < MANUAL_GAP) { refuse("刚传过，过几秒再按"); return; }
             s.manualAt = t;
+        } else if (slowOne) {
+            s.slow = 1;
         } else {
             /* A retry (retryMissed) has waited the gap out itself, and does not
              * start one: an incident right after it must not be held back —
@@ -326,7 +328,7 @@ var Diag = (function () {
      * PLAYER_ERROR_CONNECTION_FAILED」 the morning after, each over a 「没传上：
      * 连不上」 from the night before. On its own CONNECTION_FAILED can mean a
      * refusal too — here the upload beside it could not connect either. */
-    var OFFLINE_PART = /HTTP 0\b|network error|timeout|PLAYER_ERROR_CONNECTION_FAILED|^网络一直不顺/;
+    var OFFLINE_PART = /HTTP 0\b|network error|timeout|PLAYER_ERROR_CONNECTION_FAILED|^网络一直不顺|^播放卡：/;
     function offlineOnly(why, reason) {
         if (!/^(?:连不上|超时)$/.test(why)) { return false; }
         var parts = String(reason).replace(/^补传：/, "").split(" / ");
@@ -364,6 +366,23 @@ var Diag = (function () {
             var why = reasons.join(" / ");
             reasons = [];
             send(why, false);
+        }, SETTLE);
+    }
+
+    /* A playback that went on but kept stopping (2027-01-02, issue #26: 「跑 4K
+     * 還是會遇到要讀取」, and not one line of it had reached us — nothing had
+     * failed). Its own allowance, one a day: a slow link stops every evening,
+     * and that must not use up what the failures have. It gives way to an
+     * incident around it — the same ring goes up with that — and does not hold
+     * the next one back. app.js decides what is bad enough (endFare). */
+    var slowTimer = null;
+    function slow(reason) {
+        if (!enabled() || !endpoint() || slowTimer) { return; }
+        slowTimer = setTimeout(function () {
+            slowTimer = null;
+            var s = sentState();
+            if (s.slow || settleTimer || sending || now() - (s.at || 0) < AUTO_GAP) { return; }
+            send(reason, false, null, false, true);
         }, SETTLE);
     }
 
@@ -440,6 +459,7 @@ var Diag = (function () {
         scrub: scrub,
         record: record,
         incident: incident,
+        slow: slow,
         /* From app.js's window.onload: the log channel, and a marker so the
          * kept ring says where one run ends and the next begins. */
         init: function (opts) {
