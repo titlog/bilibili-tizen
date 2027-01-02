@@ -1557,11 +1557,21 @@ var Player = (function () {
             emit("error", "shaka error " + describeShakaError(err));
         });
 
-        player.addEventListener("adaptation", function () {
+        /* The playhead came to another tier. The element cannot be asked: on
+         * the reference set videoHeight goes on saying 2160 when 1080P follows
+         * 4K in one buffer. */
+        player.addEventListener("mediaqualitychanged", function (e) {
+            var q = e && e.mediaQuality;
+            if (q && q.height && q.contentType !== "audio") { onScreen = Math.min(q.width || q.height, q.height); }
+        });
+
+        player.addEventListener("adaptation", function (e) {
             var t = currentVideoTrack(player);
             if (!t) { return; }
+            var was = e && e.oldTrack;
             log("画质切到 " + t.width + "x" + t.height +
-                " (" + Math.round((t.videoBandwidth || t.bandwidth) / 1000) + " kbps)");
+                " (" + Math.round((t.videoBandwidth || t.bandwidth) / 1000) + " kbps)" +
+                (mode === "mse" && was && loweredBy && t.bandwidth < was.bandwidth ? "：" + loweredBy : ""));
             emit("quality", { id: t.originalVideoId || t.id, width: t.width, height: t.height });
         });
 
@@ -1700,8 +1710,62 @@ var Player = (function () {
         return player;
     }
 
+    /* ---------------- a tier is not given up over a full buffer (2027-01-02, #26) ----------------
+     * 「4K 會突然掉幀至 1080，甚至 720」, on a gigabit line. Shaka's choice of tier
+     * reads the speed of the last few seconds and nothing else: the lower of
+     * two averages that half forget in two and in five seconds, the wait for a
+     * slow first byte counted as download. Two uploads show what that does —
+     * 56 Mbit/s against a 5.5 Mbit/s 4K file, no stop, no error, and 720P for
+     * ten seconds (jjbrfcwf); 29 against 2.8 with 83 seconds in the buffer, and
+     * 1080P for ten seconds (wpjh7gm6) — speed and buffer as last written down,
+     * two and three minutes before.
+     *
+     * So its choice stands, except that a lower tier waits until what is in
+     * the buffer runs down to twenty seconds (half the goal, where that is
+     * less): a slow patch passes unseen, a slow link steps down as before, some
+     * ten seconds later. Seconds of viewing: at 2x the same buffer is half as
+     * long. Not when the tier itself is gone from the list — Shaka benching a
+     * stream whose segments fail is no opinion about speed. After a seek the
+     * buffer is empty and the speed decides, as it always has. Measured on a
+     * desk: docs/播放与CDN.md 「缓冲还满着就降画质」. */
+    var HOLD_TIER_S = 20;
+    var holdAhead = HOLD_TIER_S;       /* playDashWithShaka: this video's, from its buffer goal */
+    var loweredBy = "";                /* why the tier last went down, for the log and app.js's summary */
+    var holdToldAt = 0;
+    var onScreen = 0;                  /* short side of the tier under the playhead; 0: not known yet */
+    function tierKeeper() {
+        var abr = new shaka.abr.SimpleAbrManager();
+        var choose = abr.chooseVariant, setVariants = abr.setVariants, stop = abr.stop;
+        var list = [], last = null;
+        abr.setVariants = function (variants) { list = variants || []; return setVariants.call(abr, variants); };
+        abr.stop = function () { last = null; return stop.call(abr); };
+        abr.chooseVariant = function () {
+            var next = choose.apply(abr, arguments);
+            if (mode === "mse" && last && next && next.bandwidth < last.bandwidth) {
+                var v = el("html5-video"), ahead = bufferedAhead(v) / Math.max(1, v.playbackRate || 1);
+                var speed = "网速估 " + Math.round(abr.getBandwidthEstimate() / 1000) + "kbps，前方缓冲 " + ahead.toFixed(0) + "s";
+                if (list.indexOf(last) < 0) {
+                    loweredBy = "原来那档暂时取不到，" + speed;
+                } else if (ahead >= holdAhead) {
+                    var now = new Date().getTime();
+                    if (now - holdToldAt > 60000) {
+                        holdToldAt = now;
+                        log("画质先不降：" + speed + "，原来那档要 " + Math.round(last.bandwidth / 1000) + "kbps");
+                    }
+                    return last;
+                } else {
+                    loweredBy = speed;
+                }
+            }
+            last = next;
+            return next;
+        };
+        return abr;
+    }
+
     function shakaConfig() {
         return {
+                abrFactory: tierKeeper,
                 /* Adaptation on, capped by the manifest itself — Mpd.build only
                  * writes tiers at or below Settings.qnCap(). This is what makes a
                  * deep seek into a long upload survivable: the CDN has never
@@ -1807,6 +1871,7 @@ var Player = (function () {
                  * and ours has measured well, so this one stays ours. */
                 rebufferingGoal: 1,
                 bufferBehind: 30,
+                observeQualityChanges: true,      /* mediaqualitychanged, for shownHeight() */
                 /* How long Shaka benches a stream whose segment requests keep
                  * failing, before poking it again. Measured with the default:
                  * a 1080p tier whose deep ranges this edge has never cached got
@@ -3079,6 +3144,8 @@ var Player = (function () {
             (dash.silent && !(dash.audio || []).length ? "，B 站没给音轨（无声的稿件），清单只有视频" : ""));
         lastDash = { dash: dash, startMs: startMs, family: usedFamily,
                      capId: capId || 0 };
+        onScreen = 0;
+        loweredBy = isRetry ? "自救重建（" + usedFamily + (capId ? "，压到 qn" + capId : "") + "）" : "";
         /* The swap map rewrites the web manifest it was made for. A build from
          * anything else — the strong manifest after a swap, above all — asks
          * with its own urls, in the order rotateMirrors and preferGoodHosts
@@ -3091,6 +3158,7 @@ var Player = (function () {
             return;
         }
         uhdLimit(player, true);
+        holdAhead = Math.min(HOLD_TIER_S, bufGoal / 2);
         player.configure({ streaming: { bufferingGoal: bufGoal, bufferBehind: bufBehind } });
         if (bufGoal !== 72) {
             log("最高一档 " + (topBw / 1000000).toFixed(1) + " Mbit/s，前方缓冲压到 " + bufGoal + " 秒、身后留 " + bufBehind + " 秒");
@@ -3980,6 +4048,11 @@ var Player = (function () {
             var t = mode === "mse" && shakaPlayer ? currentVideoTrack(shakaPlayer) : null;
             return t ? Number(t.originalVideoId || t.id) || 0 : 0;
         },
+        /* The short side of the picture on screen, 0 when not known. Not the
+         * tier being fetched: that one is up to a whole buffer ahead of what
+         * the viewer sees. */
+        shownHeight: function () { return mode === "mse" ? onScreen : 0; },
+        loweredBy: function () { return loweredBy; },
         appSeeks: function () { return appSeeks; },
         /* Waiting for the television's own network to come back (netRescue). */
         netWaiting: function () { return !!netWait && netWait === mseGeneration; },

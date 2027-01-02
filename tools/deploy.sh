@@ -47,6 +47,10 @@ SELFTEST=false
 # --seek: two seeks in a row and a seek the moment the picture is there, in 4K
 # (2027-01-02), about a minute.
 [ "$1" = "--seek" ] && SELFTEST='"seek"'
+# --dip: the line slows down under a 4K picture (2027-01-02, issue #26): a short
+# patch must not be seen, a lasting one steps down without a stop. About two
+# minutes. Needs: node tools/tier-verify.mjs --serve
+[ "$1" = "--dip" ] && SELFTEST='"dip"'
 # BILI_UPDATE_MANIFEST=http://<this machine>:<port>/manifest.json: where this
 # development build looks for updates (update.js honours it only when REPORT_TO
 # is set) — to test self-update on the set. Reset on exit like the rest.

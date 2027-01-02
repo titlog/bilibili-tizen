@@ -8053,12 +8053,29 @@
      * for the first picture, the waits after a seek (the viewer asked for
      * those), and waiting for the television's own network. One line when the
      * playback ends; one that went badly is uploaded, at most one a day
-     * (Diag.slow). */
+     * (Diag.slow).
+     *
+     * And the picture's size, while it moves: how often it fell below the best
+     * this playback had shown, for how long, how low, and why the last time
+     * (「4K 會突然掉幀至 1080，甚至 720」, the same issue). Starting low and
+     * climbing is no fall. Only falls from 4K are uploaded. */
     var FARE_TICK = 1000, SLOW_START_MS = 10000, BAD_STOPS = 3, BAD_STOPPED = 15;
+    var BAD_FALLS = 3, BAD_LOW = 60;
     function makeFare(bvid, seeksSoFar) {
-        var f = { start: -1, waited: 0, watched: 0, stops: 0, stopped: 0, longest: 0, seekWait: 0, offline: 0, worst: "" };
+        var f = { start: -1, waited: 0, watched: 0, stops: 0, stopped: 0, longest: 0, seekWait: 0, offline: 0, worst: "",
+                  best: 0, falls: 0, low: 0, lowest: 0, why: "" };
         /* The count from before this playback: a seek made on the spinner is a seek too. */
-        var lastTick = 0, lastPos = -1, seeks = seeksSoFar || 0, seeking = false, run = 0, ctx = "";
+        var lastTick = 0, lastPos = -1, seeks = seeksSoFar || 0, seeking = false, run = 0, ctx = "", below = false;
+        /* A tenth of slack: one video's tiers were 1080 and 1078 high. */
+        function size(h, why) {
+            if (!h) { return; }
+            if (h > f.best * 1.1) { f.best = h; f.falls = f.low = f.lowest = 0; f.why = ""; below = false; return; }
+            if (h > f.best * 0.9) { below = false; return; }
+            if (!below) { f.falls++; f.why = why ? why() : ""; }
+            below = true;
+            f.low++;
+            if (!f.lowest || h < f.lowest) { f.lowest = h; }
+        }
         /* `ms` is by the clock. If the set slept on the spinner the ticks know better. */
         f.picture = function (ms) { if (f.start < 0) { f.start = Math.max(0, Math.min(ms, (f.waited + 2) * 1000)); } };
         f.tick = function (at, s) {
@@ -8073,7 +8090,7 @@
              * player stepping over the first frames' gap after a seek, not
              * going on — eighteen seconds of a seek's wait were put down as a
              * stop for a step of a tenth of a second. */
-            if (Math.abs(s.pos - lastPos) > 400) { lastPos = s.pos; run = 0; seeking = false; f.watched++; return; }
+            if (Math.abs(s.pos - lastPos) > 400) { lastPos = s.pos; run = 0; seeking = false; f.watched++; size(s.height, s.lowered); return; }
             lastPos = s.pos;
             if (s.left < 1500) { return; }        /* the last frame, waiting for `ended` */
             if (s.offline) { f.offline++; return; }
@@ -8086,6 +8103,7 @@
             return "小结 " + bvid + "：" + (f.start >= 0 ? "开播 " + (f.start / 1000).toFixed(1) + " 秒" : "没出画面，等了 " + f.waited + " 秒") +
                    "，看了 " + f.watched + " 秒，中途停 " + f.stops + " 次共 " + f.stopped + " 秒" +
                    (f.stops ? "（最长 " + f.longest + " 秒：" + f.worst + "）" : "") +
+                   (f.falls ? "，画质从 " + f.best + " 掉 " + f.falls + " 次共 " + f.low + " 秒（最低 " + f.lowest + (f.why ? "；最后一次：" + f.why : "") + "）" : "") +
                    (f.seekWait ? "，拖进度等了 " + f.seekWait + " 秒" : "") + (f.offline ? "，等电视的网络 " + f.offline + " 秒" : "");
         };
         /* Bad enough to send, in words; "" when not. */
@@ -8094,6 +8112,7 @@
             if (f.start >= SLOW_START_MS) { out.push("开播等了 " + Math.round(f.start / 1000) + " 秒"); }
             else if (f.start < 0 && f.waited * 1000 >= SLOW_START_MS) { out.push("等了 " + f.waited + " 秒没出画面"); }
             if (f.stops >= BAD_STOPS || f.stopped >= BAD_STOPPED) { out.push("中途停 " + f.stops + " 次共 " + f.stopped + " 秒"); }
+            if (f.best > 1300 && (f.falls >= BAD_FALLS || f.low >= BAD_LOW)) { out.push("4K 掉档 " + f.falls + " 次共 " + f.low + " 秒，最低 " + f.lowest); }
             return out.length ? "播放卡：" + out.join("，") : "";
         };
         return f;
@@ -8107,7 +8126,7 @@
             fare.tick(new Date().getTime(), {
                 shown: !!playing.shown, hidden: !!document.hidden, pos: pos, left: dur ? dur - pos : Infinity,
                 paused: !!(viewerPaused || scrub || Player.userPaused()), seeks: Player.appSeeks(),
-                offline: Player.netWaiting(), net: Player.netInfo
+                offline: Player.netWaiting(), net: Player.netInfo, height: Player.shownHeight(), lowered: Player.loweredBy
             });
         }, FARE_TICK);
     }

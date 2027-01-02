@@ -152,7 +152,8 @@ zsh tools/deploy.sh     # check, sign, install, launch — about 15 seconds
 - An expired token means scanning again (token refresh isn't implemented,
   because its endpoint hasn't been verified).
 - **Diagnostic logs (from 1.3.2)**: when something goes wrong, or when playback
-  keeps stopping to buffer (from 1.6.16, at most once a day for that), the app
+  keeps stopping to buffer (from 1.6.16) or keeps falling from 4K to a lower
+  quality (from 1.6.18; at most once a day for the two together), the app
   sends the developer the information needed to find out why, and nothing that
   identifies you. It can be switched off in 设置 (settings); when reporting a problem, quote
   the TV's code shown there.

@@ -3825,8 +3825,63 @@ var SelfTest = (function () {
     });
     seekSteps.push(["退出", 500, function () { return wxBack() ? null : "返回键没有回到网格"; }]);
 
+    /* --dip (2027-01-02, #26): a 4K file from tools/tier-verify.mjs --serve on
+     * the machine the log goes to, which slows its line down when asked. What
+     * is on screen is read off the element, once a second. */
+    var dp = { sets: null, still: 0, low: 0, last: -1, lastAt: 0 };
+    function dpBase() { return REPORT_TO.replace(/:\d+.*$/, "") + ":8104"; }
+    function dpGet(path, then) {
+        var x = new XMLHttpRequest();
+        x.open("GET", dpBase() + path);
+        x.onload = function () { if (then) { then(x.responseText); } };
+        x.send();
+    }
+    function dpAhead() { return Math.max(0, Player.bufferedMs() / 1000 - uhAt()); }
+    /* Once a second: did it move, is it still 4K. */
+    function dpLook() {
+        var now = new Date().getTime(), at = uhAt();
+        if (now - dp.lastAt < 950) { return; }
+        if (dp.lastAt && at - dp.last < 0.3) { dp.still++; }
+        dp.last = at; dp.lastAt = now;
+        if (Player.shownHeight() && Player.shownHeight() < 2160) { dp.low++; }
+    }
+    function dpSay() { return Player.shownHeight() + "P，播到 " + uhAt().toFixed(1) + "s，前方 " + dpAhead().toFixed(0) + "s，停住 " + dp.still + " 秒，低于 4K " + dp.low + " 秒，" + (Player.loweredBy() || "没降过"); }
+    var dipSteps = [
+        ["电脑上的 4K 测试片拿得到", 3000, function () {
+            if (dp.sets) { return null; }
+            if (!dp.asked) { dp.asked = true; dpGet("/rate?x=3"); dpGet("/sets.json", function (t) { try { dp.sets = JSON.parse(t); } catch (e) {} }); }
+            return WAIT;
+        }, 15000, "15 秒没拿到：先开 node tools/tier-verify.mjs --serve"],
+        ["放 4K，攒到 35 秒缓冲", 250, function () {
+            /* Twice: the very first start of a run knows nothing of the line and
+             * may fetch 1080P first; the player keeps what it learned. */
+            if (!dp.on) { dp.on = 1; Player.startTiming(); Player.playDash(dp.sets.good, 0); return WAIT; }
+            if (dp.on === 1) { if (Player.nowQn() === 120 && dpAhead() > 15) { dp.on = 2; Player.stop(); Player.startTiming(); Player.playDash(dp.sets.good, 0); } return WAIT; }
+            return Player.shownHeight() === 2160 && Player.nowQn() === 120 && dpAhead() >= 35 ? null : WAIT;
+        }, 60000, dpSay],
+        ["线路慢 15 秒（4K 所需的 0.6 倍）：一直是 4K，没停", 250, function () {
+            var now = new Date().getTime();
+            if (!dp.t0) { dp.t0 = now; dp.why = Player.loweredBy(); dp.still = dp.low = dp.lastAt = 0; dpGet("/rate?x=0.6"); return WAIT; }
+            dpLook();
+            if (now - dp.t0 > 15000 && !dp.back) { dp.back = true; dpGet("/rate?x=3"); }
+            if (now - dp.t0 < 30000) { return WAIT; }
+            post("慢过一阵：" + dpSay());
+            return dp.still || dp.low || Player.loweredBy() !== dp.why || Player.nowQn() !== 120 ? dpSay() : null;
+        }, 45000],
+        ["线路一直慢（0.35 倍）：降档，没停", 250, function () {
+            if (!dp.t1) { dp.t1 = new Date().getTime(); dp.still = dp.low = dp.lastAt = 0; dpGet("/rate?x=0.35"); return WAIT; }
+            dpLook();
+            if (dp.still > 1) { return dpSay(); }
+            if (dp.low < 3) { return WAIT; }
+            post("一直慢：videoHeight 说 " + uhSize() + "；" + Math.round((new Date().getTime() - dp.t1) / 1000) + " 秒后看到低一档，" + dpSay());
+            return null;
+        }, 110000, dpSay],
+        ["收尾", 300, function () { dpGet("/rate?x=3"); Player.stop(); return null; }]
+    ];
+
     function run() {
         var i = 0, failures = 0;
+        if (SELFTEST === "dip") { steps = dipSteps; window.__stNoHistory = true; }
         if (SELFTEST === "seek") { steps = seekSteps; }
         if (SELFTEST === "nextep") { steps = nextEpSteps; }
         if (SELFTEST === "live") { steps = steps.filter(function (s) { return /^直播/.test(s[0]); }); }

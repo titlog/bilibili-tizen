@@ -51,6 +51,8 @@ node "$ROOT/tools/pgc-verify.mjs" || exit 1
 node "$ROOT/tools/works-verify.mjs" || { echo "  the 番剧 / 国创 / 电影 / 电视剧 / 纪录片 pages regressed"; exit 1; }
 node "$ROOT/tools/episode-nav-verify.mjs" || { echo "  episode shortcuts regressed"; exit 1; }
 node "$ROOT/tools/autonext-verify.mjs" >/dev/null || { echo "  autoplay of the next part / episode regressed (node tools/autonext-verify.mjs)"; exit 1; }
+# The vendored Shaka's own choice of tier, under ours: 4K stays while the buffer is full.
+node "$ROOT/tools/tier-verify.mjs" >/dev/null || { echo "  a slow patch may drop the picture's tier over a full buffer again (node tools/tier-verify.mjs)"; exit 1; }
 node "$ROOT/tools/subtitle-controls-verify.mjs" || exit 1
 node "$ROOT/tools/video-quality-verify.mjs" || exit 1
 # Tizen 5.5 has no flex gap. A new gap without its fallback looks fine on any

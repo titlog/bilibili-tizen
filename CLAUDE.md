@@ -59,6 +59,7 @@ zsh tools/deploy.sh --dmperf    # 弹幕帧耗时
 zsh tools/deploy.sh --live      # 只跑 --selftest 里直播那些步（约 3 分钟）
 zsh tools/deploy.sh --pgc       # 只跑 --selftest 里番剧页那些步（海报页、翻页、打开、换集、返回、接着放、选「4K SDR 增强」，约 2 分钟）
 zsh tools/deploy.sh --nextep    # 番剧播完自己接下一集，开头预载了 / 没预载各一次（约 1 分钟）
+zsh tools/deploy.sh --dip       # 放着 4K 线路变慢：慢 15 秒不掉档，一直慢才降、不停（约两分钟，先开 node tools/tier-verify.mjs --serve）
 zsh tools/deploy.sh --seek      # 4K 连着拖两次、画面刚出来就拖，各三次（约 1 分钟）
 zsh tools/deploy.sh --uhd       # 4K：当作答不上面板分辨率，放一段 4K、再放一段解不了的看退不退 1080P（约 1 分钟，先开 node tools/uhd-verify.mjs --serve）
 zsh tools/deploy.sh --diag      # 诊断日志上传：设置里手动传一次、造一次出事自动传（先开 node tools/diag-local.mjs）
@@ -123,7 +124,7 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
   `Diag.incident()` 的地方）时把最近 600 行传到 `server/diag-worker.mjs`（Cloudflare Worker + D1，在自己的域名上 —— 10-25 起域名挂在 `~/code/diag` 那个统一入口上、它把这几条路径转过来，这里**不挂 routes**；`workers.dev`
   在有的网络里连不上），设置里能手动传（不到 5 行不传）、能关，默认开。`node tools/diag-logs.mjs --device <设置页里的编号>` 读。**往 `report()` 里放标题、
   用户名、UP 主名、收藏夹名、搜索词，一律包 `Diag.priv()`**（`diag-verify` 卡着 `.title` / `.uname` / `.author`），mid、签名参数
-  和 IP 由 `scrub()` 兜底（接收端存之前再去一遍）。新的失败出口用 `trouble(文字)` 而不是 `toast()`。**没出错、但停得明显的播放也传**（1.6.16，`endFare` → `Diag.slow`）：一个视频中途停 3 次以上、共 15 秒以上，或者开播等了 10 秒以上，原因以「播放卡：」开头；一天一份，不占出事的名额；
+  和 IP 由 `scrub()` 兜底（接收端存之前再去一遍）。新的失败出口用 `trouble(文字)` 而不是 `toast()`。**没出错、但停得明显的播放也传**（1.6.16，`endFare` → `Diag.slow`）：一个视频中途停 3 次以上、共 15 秒以上，或者开播等了 10 秒以上，或者 4K 掉档 3 次以上、共 60 秒以上（1.6.18），原因以「播放卡：」开头；一天一份，不占出事的名额；
   每个视频结束记一行 `小结 BV…：开播 … 秒，看了 …，中途停 … 次共 … 秒（最长 …）`，拖进度、暂停、断网、待机不算停。**没传上的下次启动一分钟后补传一次**
   （10-25：接收端 404 了八小时，那段时间的全丢了；认旧版本写的「没传上」，不占三分钟间隔）。**上传本身「连不上 / 超时」、出事原因又全是
   HTTP 0 / network error / timeout（12-09 起还有 CONNECTION_FAILED、「网络一直不顺」）的，不补传**：那是电视断网（11-17…11-25 三分之一的上传是这个）；B 站连不上而上传连得上的照传。
@@ -222,7 +223,8 @@ zsh tools/release.sh            # 给陌生人的发布包 → dist/
 
 - **DASH 是 Shaka 的事**：分段索引、请求大小、缓冲回收、跳转中止、重试、自适应全交给它，**不要重写库已经做好的事**。
   它的配置是量出来的（`defaultBandwidthEstimate 6e6`、`rebufferingGoal 1`、`bufferingGoal 72` / `bufferBehind 30`、重试约十秒），
-  动之前先读 `到画面`。播放器只建一次、反复复用，`load()` / `unload()` 串在一个 promise 上。
+  动之前先读 `到画面`。**选档也是它的，只加了一条：前方缓冲还有 20 秒以上就不往低处换**（`tierKeeper`，1.6.18，issue #26：1G 宽带上 4K 掉到 1080P / 720P 十秒 ——
+  它只看最近几秒的速度）。屏幕上是哪一档问 `Player.shownHeight()`，**别问 `videoHeight`**（电视上换档后不变）。→ `docs/播放与CDN.md`「缓冲还满着就降画质」。播放器只建一次、反复复用，`load()` / `unload()` 串在一个 promise 上。
 - 编码族序 `hev1 → hvc1 → av01 → avc1`（hev1、hvc1 都是 H.265）；**av01 在这块芯片上绿过屏、卡死过画面**
   （有声音没画面），只作换族档的逃生路，**不记成任何视频的教训**。够不到 avc1 那一档的族不要。
 - 自救阶梯：同族重载（换镜像出发）→ 换 avc1 → 换 av01 → 逐级压档；坏文件剔出清单；预算按事故计，真实前进后回血。
@@ -464,6 +466,7 @@ tools/
                               播放器丢掉的档不列；被丢的档是为什么丢的（面板上限 / 解码器 / Shaka 自己挑掉）记一次；卡发布
   autonext-verify.mjs         自动连播：分 P / 合集 / 番剧直接接着放、推荐照旧倒计时、片尾 20 秒预取、剩下的全在缓冲里算稳；番剧下一集的开头预载、从内存给；
                               播放小结怎么算停、多卡才传；卡发布
+  tier-verify.mjs             选档：真的 Shaka 选档模块加上「缓冲够就不降」；--browser 真 Chrome 限速对比、--serve 给 deploy.sh --dip 发片（这两样要 ffmpeg）；卡发布（node 那部分）
   hold-speed-verify.mjs       长按确认 2 倍速：短按、长按、连发、缓冲、播放器打断、覆盖层、播完（走 app.js 的 ended）、连发测量；卡发布
   livedm-verify.mjs   直播弹幕：inflate 对 zlib、拆包、过滤、连接重试 / 放弃（假 socket 假时钟）；--live 连一个真房间；卡发布
   danmaku-verify.mjs  弹幕：解析、去重、轨道不重叠；--browser 在桌面浏览器里量帧耗时；卡发布（node 那部分）

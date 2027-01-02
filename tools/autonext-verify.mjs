@@ -14,7 +14,8 @@
  *   - player.js: a request for bytes in memory is answered from there, by path
  *     and range, with the network's address behind it;
  *   - makeFare / endFare: a stop is not a seek, a pause, a night's standby or
- *     the television's own network; what is bad enough goes to Diag.slow;
+ *     the television's own network; a picture that fell below its best is
+ *     counted with the reason; what is bad enough goes to Diag.slow;
  *   - prefetchCard: a near-end prefetch goes out while the video plays, and
  *     the next part of the same bvid is not turned away as 「刚播过」;
  *   - player.js: the rest of the file in the buffer counts as steady.
@@ -98,7 +99,7 @@ const sandbox = {
   HoldSpeed: { create: () => ({ key: () => false, begin() {}, cancel() {}, interrupt() {} }) },
   Nav: { onKey: () => {}, onBack: () => {}, focus: (n) => focused.push(n.id), current: () => null },
   Player: { on: () => {}, stop: () => {}, steady: () => steady, steadyWhy: () => (steady ? "" : "前方缓冲只有 3.0s"),
-            strongHint: () => 0, unusableQns: () => [], appSeeks: () => 0, restBuffered: () => rest, nowQn: () => nowQn,
+            strongHint: () => 0, unusableQns: () => [], appSeeks: () => 0, shownHeight: () => 0, loweredBy: () => "", restBuffered: () => rest, nowQn: () => nowQn,
             hold: (url, from, data) => holds.push({ file: url.split("?")[0].split("/").pop(), strong: /android/.test(url), from, size: data.byteLength }),
             dropHeld: () => { const n = holds.length; holds.length = 0; return { n, bytes: 0 }; } },
   Auth: { isLoggedIn: () => signedIn, accessKey: () => (signedIn ? "k" : "") },
@@ -390,6 +391,23 @@ const chooserUp = () => !/hidden/.test(node("nextup").className);
   f = begin(); run(f, 3, { shown: false }); at += 8 * 3600000; f.picture(8 * 3600000);
   assert.equal(f.bad(), "", "slept on the spinner: the ticks count, not the clock");
   check("小结：拖进度、暂停、断网、待机、片尾最后一帧都不算停");
+
+  const why = () => "网速估 3100kbps，前方缓冲 12s";
+  const show = (f, n, height) => run(f, n, { move: 1000, height, lowered: why });
+  f = begin(); f.picture(1000); show(f, 1, 720); show(f, 5, 720); show(f, 5, 1080); show(f, 30, 2160);
+  assert.doesNotMatch(f.line(), /画质/, "starting low and climbing is no fall");
+  show(f, 8, 1080); show(f, 4, 720); show(f, 20, 2160); show(f, 10, 1080); run(f, 3, { height: 1080 }); show(f, 5, 2160);
+  assert.match(f.line(), /，画质从 2160 掉 2 次共 22 秒（最低 720；最后一次：网速估 3100kbps，前方缓冲 12s）$/);
+  assert.equal(f.bad(), "", "twice, 22 seconds: in the log, not sent");
+  show(f, 1, 1080); show(f, 1, 2160);
+  assert.equal(f.bad(), "播放卡：4K 掉档 3 次共 23 秒，最低 720");
+  f = begin(); f.picture(1000); show(f, 5, 2160); show(f, 60, 1080);
+  assert.equal(f.bad(), "播放卡：4K 掉档 1 次共 60 秒，最低 1080");
+  f = begin(); f.picture(1000); show(f, 5, 1080); show(f, 90, 720); show(f, 3, 0);
+  assert.match(f.line(), /画质从 1080 掉 1 次共 90 秒/); assert.equal(f.bad(), "", "only falls from 4K are sent");
+  f = begin(); f.picture(1000); show(f, 5, 1080); show(f, 90, 1078);
+  assert.doesNotMatch(f.line(), /画质/, "1078 is 1080's other tier");
+  check("小结：画质掉过几次、多久、最低到哪、为什么；从低往高升不算；4K 掉三次或共一分钟才传");
 
   logged.length = slow.length = 0;
   T.startFare("BVy"); T.endFare();
